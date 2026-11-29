@@ -6,6 +6,7 @@
 
 #include "src/system/device/power.h"
 #include "src/system/core/utils.h"
+#include "src/system/library/audiobookdb.h"
 
 // One slot's worth of state. `generation` is what makes abandoning safe: the
 // worker records the generation it started with and throws its result away if
@@ -36,6 +37,7 @@ typedef struct {
 	char path[512];
 	int first_w, first_h;
 	int second_w, second_h;
+	bool upright;
 
 	uint32_t generation;
 	bool pending;
@@ -45,6 +47,10 @@ typedef struct {
 	bool found;
 	cover_image_t first;
 	cover_image_t second;
+
+	bool preview_ready;
+	cover_image_t preview;
+	cover_image_t preview_backdrop;
 } dual_job_t;
 
 typedef bool (*dual_loader_t)(const char *path, int w, int h, cover_image_t *first_out, int second_w,
@@ -72,13 +78,17 @@ static id_job_t player_id_job;
 
 // The next track's cover, made only to be kept in the cache. No generation and
 // no result: a newer request just replaces the path while it waits.
-static struct {
+static struct prefetch_request {
 	char path[512];
 	int w, h;
 	bool pending;
 } prefetch_job;
 
 static dual_job_t player_job;
+static dual_job_t album_preload;
+// A track selected while its album is decoding can claim that work.
+static bool player_claims_album;
+static uint32_t claimed_album_generation;
 static dual_job_t saver_job;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -90,8 +100,64 @@ static bool id_on_worker;
 static bool started;
 static int priority_slot = -1;
 
+typedef struct {
+	dual_job_t *job;
+	uint32_t generation;
+	int width;
+	int height;
+	int backdrop_w;
+	int backdrop_h;
+	bool upright;
+	bool published;
+} preview_job_t;
+
+// Called with the lock held. A newer player request clears the claim.
+static bool player_claims(uint32_t generation) {
+	return player_claims_album && player_job.pending && claimed_album_generation == generation;
+}
+
+static void publish_preview(preview_job_t *request, cover_image_t *preview, cover_image_t *backdrop) {
+	pthread_mutex_lock(&lock);
+	dual_job_t *job = request->job;
+	if (job == &album_preload && player_claims(request->generation)) {
+		job = &player_job;
+	} else if (job->generation != request->generation) {
+		job = NULL;
+	}
+	if (job && !job->preview_ready) {
+		job->preview = *preview;
+		job->preview_backdrop = *backdrop;
+		job->preview_ready = true;
+		memset(preview, 0, sizeof(*preview));
+		memset(backdrop, 0, sizeof(*backdrop));
+	}
+	pthread_mutex_unlock(&lock);
+	cover_free(preview);
+	cover_free(backdrop);
+}
+
+static void preview_from_cover(void *ctx, const cover_image_t *cover) {
+	preview_job_t *request = ctx;
+	if (request->published) {
+		return;
+	}
+	cover_image_t preview, backdrop;
+	if (cover_blurred_preview(cover, request->width, request->height, &preview)) {
+		if (cover_preview_reflection(cover, request->backdrop_w, request->backdrop_h, request->upright, &backdrop)) {
+			publish_preview(request, &preview, &backdrop);
+			request->published = true;
+		} else {
+			cover_free(&preview);
+		}
+	}
+}
+
 // Picks up the next slot waiting to be decoded. Called with the lock held.
 static int next_pending(void) {
+	// The album header is the main image on the page, ahead of stale list work.
+	if (slots[COVERLOADER_ALBUM_HEAD].pending && !slots[COVERLOADER_ALBUM_HEAD].running) {
+		return COVERLOADER_ALBUM_HEAD;
+	}
 	if (priority_slot >= 0 && slots[priority_slot].pending && !slots[priority_slot].running) {
 		return priority_slot;
 	}
@@ -114,16 +180,39 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 	int fw = job->first_w, fh = job->first_h;
 	int sw = job->second_w, sh = job->second_h;
 	uint32_t generation = job->generation;
+	bool upright = job->upright;
+	bool has_preview = job->preview_ready;
 
 	job->pending = false;
 	job->running = true;
 	pthread_mutex_unlock(&lock);
 
 	cover_image_t first, second;
-	bool found = load(path, fw, fh, &first, sw, sh, &second);
+	bool found;
+	if (job != &saver_job) {
+		preview_job_t request = {
+			.job = job, .generation = generation, .width = fw, .height = fh,
+			.backdrop_w = sw, .backdrop_h = sh, .upright = upright, .published = has_preview,
+		};
+		cover_image_t preview;
+		if (!has_preview && cover_album_thumb_cached(path, &preview)) {
+			preview_from_cover(&request, &preview);
+			cover_free(&preview);
+		}
+		found = cover_load_player_images_progressive(path, fw, fh, &first, sw, sh, &second,
+													 upright, preview_from_cover, &request);
+	} else {
+		found = load(path, fw, fh, &first, sw, sh, &second);
+	}
 
 	pthread_mutex_lock(&lock);
 	job->running = false;
+
+	if (job == &album_preload && found && second.pixels && player_claims(generation)) {
+		player_job.pending = false;
+		job = &player_job;
+		generation = job->generation;
+	}
 
 	if (job->generation != generation) {
 		// Another track (or another picture) was asked for while this one
@@ -133,6 +222,10 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 		cover_free(&first);
 		cover_free(&second);
 	} else {
+		if (job == &album_preload && found && second.pixels) {
+			cover_free(&job->preview);
+			cover_free(&job->preview_backdrop);
+		}
 		job->done = true;
 		job->found = found;
 		job->first = first;
@@ -172,6 +265,29 @@ static void answer_id(void) {
 	pthread_mutex_unlock(&lock);
 }
 
+static bool audiobook_thumb(const char *path, int size, int slot, uint32_t generation, cover_image_t *out) {
+	bool folder = audiobookdb_is_folder_book(path);
+	if (cover_thumb_load(path, folder, size, out)) {
+		return true;
+	}
+	if (folder) {
+		int index = -1;
+		char part[512];
+		while (audiobookdb_next_part(path, &index, part, sizeof(part))) {
+			pthread_mutex_lock(&lock);
+			bool current = slots[slot].generation == generation;
+			pthread_mutex_unlock(&lock);
+			if (!current) {
+				break;
+			}
+			if (cover_thumb_load(part, false, size, out)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 static void *worker(void *arg) {
 	(void)arg;
 
@@ -199,7 +315,7 @@ static void *worker(void *arg) {
 
 		while (next_pending() < 0 && !(id_on_worker && player_id_job.pending && !player_id_job.running) &&
 			   !(player_job.pending && !player_job.running) && !(saver_job.pending && !saver_job.running) &&
-			   !prefetch_job.pending) {
+			   !prefetch_job.pending && !album_preload.pending) {
 			pthread_cond_wait(&wakeup, &lock);
 		}
 
@@ -214,7 +330,7 @@ static void *worker(void *arg) {
 		// The player's artwork is the picture the user is actually looking
 		// at; it goes before any list thumbnail.
 		if (player_job.pending && !player_job.running) {
-			run_dual_job(&player_job, cover_load_player_images); // returns unlocked
+			run_dual_job(&player_job, NULL); // returns unlocked
 			continue;
 		}
 
@@ -225,14 +341,15 @@ static void *worker(void *arg) {
 			run_dual_job(&saver_job, cover_load_screensaver_images); // returns unlocked
 			continue;
 		}
+		if (index < 0 && album_preload.pending) {
+			run_dual_job(&album_preload, NULL); // returns unlocked
+			continue;
+		}
 		if (index < 0 && prefetch_job.pending) {
-			// Last of all: a guess at what comes next, wanted by nobody yet.
-			char path[sizeof(prefetch_job.path)];
-			memcpy(path, prefetch_job.path, sizeof(path));
-			int w = prefetch_job.w, h = prefetch_job.h;
+			struct prefetch_request job = prefetch_job;
 			prefetch_job.pending = false;
 			pthread_mutex_unlock(&lock);
-			cover_prefetch_player(path, w, h);
+			cover_prefetch_player(job.path, job.w, job.h);
 			continue;
 		}
 		if (index < 0) {
@@ -260,6 +377,9 @@ static void *worker(void *arg) {
 		if (index >= COVERLOADER_COVERFLOW_BASE && index < COVERLOADER_COVERFLOW_BASE + COVERLOADER_COVERFLOW_COUNT) {
 			cover_album_thumb(path, &image);
 			found = image.pixels != NULL;
+		} else if (index >= COVERLOADER_AUDIOBOOKS_BASE &&
+				   index < COVERLOADER_AUDIOBOOKS_BASE + COVERLOADER_AUDIOBOOKS_COUNT) {
+			found = audiobook_thumb(path, size, index, generation, &image);
 		} else if (index >= COVERLOADER_ALBUM_GRID_BASE) {
 			found = cover_album_tile(path, size, &image);
 		} else if (share_w > 0) {
@@ -459,6 +579,12 @@ bool coverloader_take(int slot_index, cover_image_t *out, bool *finished) {
 static void dual_discard(dual_job_t *job) {
 	job->generation++;
 	job->pending = false;
+	if (job == &player_job) {
+		player_claims_album = false;
+	}
+	cover_free(&job->preview);
+	cover_free(&job->preview_backdrop);
+	job->preview_ready = false;
 
 	if (job->done) {
 		// Not gated on `found`: the second image is filled even when the decode
@@ -472,24 +598,27 @@ static void dual_discard(dual_job_t *job) {
 	memset(&job->second, 0, sizeof(job->second));
 }
 
-static void dual_request(dual_job_t *job, const char *path, int first_w, int first_h, int second_w,
-						 int second_h) {
-	if (!path) {
-		return;
-	}
-
-	pthread_mutex_lock(&lock);
-	dual_discard(job);
-
+static void dual_queue(dual_job_t *job, const char *path, int first_w, int first_h, int second_w,
+					   int second_h, bool upright) {
 	snprintf(job->path, sizeof(job->path), "%s", path);
 	job->first_w = first_w;
 	job->first_h = first_h;
 	job->second_w = second_w;
 	job->second_h = second_h;
+	job->upright = upright;
 	job->pending = true;
-
 	pthread_cond_signal(&wakeup);
-	pthread_mutex_unlock(&lock);
+}
+
+static bool album_matches(const char *path, int w, int h, int bw, int bh, bool upright) {
+	return path && path[0] && strcmp(album_preload.path, path) == 0 &&
+		   album_preload.first_w == w && album_preload.first_h == h &&
+		   album_preload.second_w == bw && album_preload.second_h == bh &&
+		   album_preload.upright == upright;
+}
+
+static bool album_pair_ready(void) {
+	return album_preload.done && album_preload.found && album_preload.second.pixels;
 }
 
 static bool dual_take(dual_job_t *job, cover_image_t *first, cover_image_t *second, bool *finished) {
@@ -509,6 +638,10 @@ static bool dual_take(dual_job_t *job, cover_image_t *first, cover_image_t *seco
 
 	if (finished) {
 		*finished = true;
+	}
+	if (job == &player_job && job->found) {
+		cover_free(&job->preview);
+		cover_free(&job->preview_backdrop);
 	}
 
 	bool found = job->found;
@@ -538,8 +671,54 @@ static bool dual_take(dual_job_t *job, cover_image_t *first, cover_image_t *seco
 	return found;
 }
 
-void coverloader_request_player(const char *path, int cover_w, int cover_h, int backdrop_w, int backdrop_h) {
-	dual_request(&player_job, path, cover_w, cover_h, backdrop_w, backdrop_h);
+bool coverloader_request_player(const char *path, int w, int h, int bw, int bh, bool upright,
+								const char *album_path) {
+	pthread_mutex_lock(&lock);
+	dual_discard(&player_job);
+	bool match = album_matches(album_path, w, h, bw, bh, upright);
+	bool ready = match && album_pair_ready();
+	if (ready) {
+		player_job.first = album_preload.first;
+		player_job.second = album_preload.second;
+		player_job.found = player_job.done = true;
+		memset(&album_preload.first, 0, sizeof(album_preload.first));
+		memset(&album_preload.second, 0, sizeof(album_preload.second));
+		dual_discard(&album_preload);
+	} else {
+		if (match && album_preload.preview.pixels) {
+			player_job.preview = album_preload.preview;
+			player_job.preview_backdrop = album_preload.preview_backdrop;
+			player_job.preview_ready = true;
+			memset(&album_preload.preview, 0, sizeof(album_preload.preview));
+			memset(&album_preload.preview_backdrop, 0, sizeof(album_preload.preview_backdrop));
+		}
+		if (match && album_preload.running) {
+			player_claims_album = true;
+			claimed_album_generation = album_preload.generation;
+		}
+		dual_queue(&player_job, path, w, h, bw, bh, upright);
+	}
+	pthread_mutex_unlock(&lock);
+	return ready;
+}
+
+void coverloader_release_player(void) {
+	pthread_mutex_lock(&lock);
+	dual_discard(&player_job);
+	pthread_mutex_unlock(&lock);
+}
+
+bool coverloader_take_player_preview(cover_image_t *cover, cover_image_t *backdrop) {
+	pthread_mutex_lock(&lock);
+	bool found = (!player_job.done || !player_job.found) && player_job.preview.pixels != NULL;
+	if (found) {
+		*cover = player_job.preview;
+		*backdrop = player_job.preview_backdrop;
+		memset(&player_job.preview, 0, sizeof(player_job.preview));
+		memset(&player_job.preview_backdrop, 0, sizeof(player_job.preview_backdrop));
+	}
+	pthread_mutex_unlock(&lock);
+	return found;
 }
 
 bool coverloader_take_player(cover_image_t *cover, cover_image_t *backdrop, bool *finished) {
@@ -576,21 +755,50 @@ bool coverloader_take_player_id(uint64_t *id, bool *finished) {
 	return done;
 }
 
-void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {
+static void queue_prefetch(struct prefetch_request *job, const char *path, int cover_w, int cover_h) {
 	if (!path || !path[0] || cover_w <= 0 || cover_h <= 0) {
 		return;
 	}
 	pthread_mutex_lock(&lock);
-	snprintf(prefetch_job.path, sizeof(prefetch_job.path), "%s", path);
-	prefetch_job.w = cover_w;
-	prefetch_job.h = cover_h;
-	prefetch_job.pending = true;
+	snprintf(job->path, sizeof(job->path), "%s", path);
+	job->w = cover_w;
+	job->h = cover_h;
+	job->pending = true;
 	pthread_cond_signal(&wakeup);
 	pthread_mutex_unlock(&lock);
 }
 
+void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {
+	queue_prefetch(&prefetch_job, path, cover_w, cover_h);
+}
+
+void coverloader_prefetch_album(const char *path, int w, int h, int bw, int bh, bool upright) {
+	if (!path || !path[0] || w <= 0 || h <= 0 || bw <= 0 || bh <= 0) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	if (!album_matches(path, w, h, bw, bh, upright)) {
+		dual_discard(&album_preload);
+		dual_queue(&album_preload, path, w, h, bw, bh, upright);
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+void coverloader_cancel_album_prefetch(void) {
+	pthread_mutex_lock(&lock);
+	dual_discard(&album_preload);
+	album_preload.path[0] = '\0';
+	pthread_mutex_unlock(&lock);
+}
+
 void coverloader_request_screensaver(const char *path, int w, int h, int strip_w, int strip_h) {
-	dual_request(&saver_job, path, w, h, strip_w, strip_h);
+	if (!path) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	dual_discard(&saver_job);
+	dual_queue(&saver_job, path, w, h, strip_w, strip_h, false);
+	pthread_mutex_unlock(&lock);
 }
 
 bool coverloader_take_screensaver(cover_image_t *image, cover_image_t *strip, bool *finished) {

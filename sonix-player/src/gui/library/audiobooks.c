@@ -222,7 +222,7 @@ static lv_obj_t *make_viewport(lv_obj_t *screen, gui_config_t *cfg, lv_obj_t **b
 #define ROW_RADIUS 12
 #define ROW_PAD 14
 #define THUMB_SIZE 72
-#define ROW_POOL 12
+#define ROW_POOL COVERLOADER_AUDIOBOOKS_COUNT
 
 // How many rows are read from the database at a time. Four times the pool, so
 // scrolling a screenful does not go back to the database.
@@ -382,23 +382,6 @@ static void row_bind(row_t *row, int index) {
 	row_update_playmark(row);
 }
 
-static bool first_part_cb(const char *path, const char *title, void *user) {
-	(void)title;
-	snprintf(user, 512, "%s", path);
-	return false;
-}
-
-// Where a book's cover is looked for: its own file, or the first file of a
-// folder book -- the picture inside it, else the cover image beside it.
-static const char *cover_source(const char *book, char *first, size_t size) {
-	if (size < 512 || !audiobookdb_is_folder_book(book)) {
-		return book;
-	}
-	first[0] = '\0';
-	audiobookdb_parts_for_each(book, first_part_cb, first);
-	return first[0] ? first : book;
-}
-
 // Asks for the artwork of the visible rows and collects what the worker has
 // finished.
 static void thumbs_update(void) {
@@ -417,8 +400,7 @@ static void thumbs_update(void) {
 		}
 
 		if (!row->thumb_requested) {
-			char first[512];
-			coverloader_request(row_slot(row), cover_source(source, first, sizeof(first)), THUMB_SIZE);
+			coverloader_request(row_slot(row), source, THUMB_SIZE);
 			row->thumb_requested = true;
 		}
 
@@ -735,6 +717,17 @@ static void books_loaded_cb(lv_event_t *e) {
 	window_update();
 }
 
+static void books_unloaded_cb(lv_event_t *e) {
+	(void)e;
+	lv_timer_pause(thumb_timer);
+	for (int i = 0; i < ROW_POOL; i++) {
+		if (rows[i].thumb_requested && !rows[i].thumb_settled) {
+			coverloader_release(row_slot(&rows[i]));
+			rows[i].thumb_requested = false;
+		}
+	}
+}
+
 static void build_books_page(gui_config_t *cfg) {
 	lv_obj_add_style(books_screen, &theme_style_screen, 0);
 	books_title = settingsrow_title(books_screen, cfg, "audiobooks");
@@ -804,6 +797,7 @@ static void build_books_page(gui_config_t *cfg) {
 	player_sheet_attach_drag(books_screen, true);
 	switcher_attach_back_gesture(books_screen);
 	lv_obj_add_event_cb(books_screen, books_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
+	lv_obj_add_event_cb(books_screen, books_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);
 }
 
 // ---------------------------------------------------------------------------

@@ -1173,6 +1173,7 @@ static lv_display_t *init_host_display(void) {
 // No panel to re-arm on the host: the SDL window never blanks.
 void display_wake_begin(lv_display_t *disp) { (void)disp; }
 void display_wake_end(lv_display_t *disp) { (void)disp; }
+void display_set_scanout_sync(bool enabled) { (void)enabled; }
 
 // The folder that stands in for the memory card: SONIX_SD_ROOT, else the
 // documents folder named by XDG, else ~/Documents or ~/Documenti.
@@ -1304,6 +1305,8 @@ uint16_t *display_capture_frame(int *out_w, int *out_h) {
 // ---------------------------------------------------------------------------
 
 static int fb_fd = -1;
+static bool fb_wake_repaint;
+static int fb_wake_retry_page = -1;
 static uint8_t *fb_mem;
 static size_t fb_page_size;
 static struct fb_var_screeninfo fb_var;
@@ -1427,6 +1430,9 @@ static bool fb_present_page(bool second_page) {
 	struct fb_var_screeninfo next = fb_var;
 	next.yoffset = second_page ? fb_var.yres : 0;
 	if (ioctl(fb_fd, FBIOPAN_DISPLAY, &next) < 0) {
+		if (fb_wake_repaint) {
+			fb_wake_retry_page = second_page;
+		}
 		static bool warned;
 		if (!warned) {
 			perror("fb: FBIOPAN_DISPLAY");
@@ -1456,7 +1462,7 @@ static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *
 	}
 
 	if (staged) {
-		if (fb_visualiser && lv_tick_elaps(fb_visualiser_flip_at) < FB_VISUALISER_RETIRE_MS) {
+		if (fb_visualiser && !fb_wake_repaint && lv_tick_elaps(fb_visualiser_flip_at) < FB_VISUALISER_RETIRE_MS) {
 			// Present the newest complete image on the next visualiser tick.
 			// Retain the damage so partial redraws cannot get lost.
 			lv_display_flush_ready(disp);
@@ -1561,9 +1567,9 @@ static lv_display_t *try_panned_display(void) {
 
 // The R1's soc_fb driver can return from PAN_DISPLAY before the controller
 // has latched the new descriptor. With two directly rendered pages LVGL can
-// then start drawing into the page still being scanned. Use the driver's
-// completion wait while the visualiser is presenting continuous full frames.
-static void fb_set_scanout_sync(bool enabled) {
+// then start drawing into the page still being scanned. Use the completion
+// wait for steady redraws and restore the original mode for blank/unblank.
+void display_set_scanout_sync(bool enabled) {
 	static const char path[] = "/sys/module/soc_fb/parameters/pan_display_sync";
 	static bool changed;
 	if (fb_fd < 0 || changed == enabled) {
@@ -1641,8 +1647,8 @@ uint16_t *display_capture_frame(int *out_w, int *out_h) {
 // means losing the double-height virtual resolution, after which every
 // FBIOPAN_DISPLAY to the second page fails and the panel stays black. So on
 // wake the mode is put back explicitly (ACTIVATE_NOW | FORCE re-arms scan-out
-// even when nothing changed) and the current page is re-panned. The plain
-// fbdev fallback has its own mechanism: force_refresh makes its next flush
+// even when nothing changed) and the full repaint presents the new page. The
+// plain fbdev fallback has its own mechanism: force_refresh makes its next flush
 // issue the same re-arming FBIOPUT_VSCREENINFO.
 //
 // lv_linux_fbdev_set_force_refresh() must only be called on that fallback: on
@@ -1652,12 +1658,11 @@ uint16_t *display_capture_frame(int *out_w, int *out_h) {
 
 void display_wake_begin(lv_display_t *disp) {
 	if (fb_fd >= 0) {
+		fb_wake_retry_page = -1;
+		fb_wake_repaint = true;
 		fb_var.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
 		if (ioctl(fb_fd, FBIOPUT_VSCREENINFO, &fb_var) < 0) {
 			perror("fb: FBIOPUT_VSCREENINFO (wake)");
-		}
-		if (ioctl(fb_fd, FBIOPAN_DISPLAY, &fb_var) < 0) {
-			perror("fb: FBIOPAN_DISPLAY (wake)");
 		}
 		return;
 	}
@@ -1666,7 +1671,11 @@ void display_wake_begin(lv_display_t *disp) {
 
 void display_wake_end(lv_display_t *disp) {
 	if (fb_fd >= 0) {
-		return; // the wake repaint's own flush pans to the freshly drawn page
+		fb_wake_repaint = false;
+		if (fb_wake_retry_page >= 0 && !fb_present_page(fb_wake_retry_page)) {
+			fprintf(stderr, "fb: wake frame could not be presented after retry\n");
+		}
+		return;
 	}
 	lv_linux_fbdev_set_force_refresh(disp, false);
 }
@@ -1710,7 +1719,6 @@ void display_set_visualiser_presentation(bool enabled) {
 	if (!fb_display) {
 		return;
 	}
-	fb_set_scanout_sync(enabled);
 	if (fb_visualiser != enabled && fb_configure_buffers(fb_rotated, enabled) && enabled) {
 		fb_visualiser_flip_at = lv_tick_get();
 	}
@@ -2392,6 +2400,7 @@ int main(int argc, char **argv) {
 		.blank_path = NULL,
 #else
 		.brightness_path = "/sys/class/backlight/backlight_pwm0/brightness",
+		.backlight_power_path = "/sys/class/backlight/backlight_pwm0/bl_power",
 		.max_brightness_path = "/sys/class/backlight/backlight_pwm0/max_brightness",
 		// Screen on/off via the framebuffer blank node -- the same mechanism
 		// Rockbox's HiBy port uses. Writing here powers the backlight, panel,
@@ -2484,6 +2493,7 @@ int main(int argc, char **argv) {
 	}
 
 	display_set_visualiser_presentation(false);
+	display_set_scanout_sync(false);
     playcount_flush();
 	library_close();
 	printf("\n");

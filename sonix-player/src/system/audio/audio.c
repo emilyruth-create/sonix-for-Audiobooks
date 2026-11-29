@@ -2374,20 +2374,13 @@ static int pcm_wait_or_wake(snd_pcm_t *pcm, int timeout_ms) {
 }
 
 // Estimate the presentation time only while the visualiser is collecting
-// samples. Some devices write in bursts, so limit the delay queries.
+// samples. Every write contributes windows, including short writes.
 static void visualiser_after_write(snd_pcm_t *pcm, const void *buffer, snd_pcm_sframes_t written,
 								  int channels, int rate, int bits, unsigned epoch) {
 	if (!epoch || written <= 0 || !visualiser_audio_can_capture(epoch) || !pcm_playing(pcm)) {
 		return;
 	}
-	static unsigned last_epoch;
-	static uint32_t last_ms;
 	uint32_t now = visualiser_audio_now_ms();
-	if (epoch == last_epoch && now - last_ms < 23) {
-		return;
-	}
-	last_epoch = epoch;
-	last_ms = now;
 
 	snd_pcm_sframes_t queued = 0;
 	if (snd_pcm_delay(pcm, &queued) < 0) {

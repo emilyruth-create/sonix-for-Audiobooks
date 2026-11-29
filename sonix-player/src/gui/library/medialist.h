@@ -1,6 +1,7 @@
 #ifndef MEDIALIST_H
 #define MEDIALIST_H
 
+#include "src/gui/nowplaying/cover.h"
 #include "src/gui/shell/gui.h"
 #include "src/system/library/library.h"
 
@@ -95,6 +96,8 @@ void medialist_sort_prefs(unsigned *desc_mask, unsigned *added_mask, bool *artis
 // Favourites, say -- takes the place of the one there, and the chevron brings
 // that one back, where it was scrolled to, before it leaves the page.
 void medialist_open(const char *title, library_list_t kind, library_filter_t filter, const char *filter_value);
+// Copies the optional thumbnail before switching away from its source screen.
+void medialist_open_album(const char *title, const char *album, const cover_image_t *preview);
 
 // For the player's menu, right after its medialist_open(): true when the list
 // opened on the page already under the player -- in place of another list, or

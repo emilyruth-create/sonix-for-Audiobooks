@@ -190,6 +190,8 @@ static int polls_since_stop = POLLS_FAST_AFTER_STOP;
 // that doesn't -- the image is simply hidden in the latter case.
 static lv_obj_t *cover_panel;
 static lv_obj_t *cover_img;
+static lv_obj_t *cover_preview_img;
+static lv_obj_t *menu_preview_reflection;
 static lv_obj_t *cover_placeholder_icon;
 
 // Live mode (internet radio). A stream is not a track: it cannot be paused,
@@ -240,6 +242,11 @@ static int audiobook_skip_shown_forward; // for, so changing the setting repaint
 static bool audiobook_mode_valid;   // false until the first apply, so it paints once
 
 static cover_image_t current_cover;	   // pixels currently referenced by cover_img
+static cover_image_t cover_preview;	   // interim artwork while the full pair is loading
+static char staged_track_path[512];
+static char staged_album_path[512];
+static cover_image_t preview_reflection;
+static lv_opa_t preview_opacity = LV_OPA_COVER;
 static cover_image_t current_backdrop; // upside-down blurred copy behind the controls
 static int cover_box_w, cover_box_h;   // the artwork spans the full screen width
 
@@ -936,20 +943,19 @@ static void prefetch_next_cover(void);
 // of its own over the blurred copy -- and the artwork arrives on a worker, so
 // whatever the arrangement did when it was set up would be undone the moment a
 // cover landed.
-static void cover_show(bool have_cover) {
+static void cover_show(void) {
 	if (!cover_img) {
 		return;
 	}
 	bool studio = layout_studio_now;
-	if (have_cover && !studio) {
-		lv_obj_set_hidden(cover_img, false);
-	} else {
-		lv_obj_set_hidden(cover_img, true);
-	}
+	bool full = current_cover.pixels != NULL;
+	bool preview = cover_preview.pixels != NULL;
+	lv_obj_set_hidden(cover_img, !full || studio);
+	lv_obj_set_hidden(cover_preview_img, !preview || studio);
 	if (!cover_placeholder_icon) {
 		return;
 	}
-	if (!have_cover && !studio) {
+	if (!full && !preview && !studio && !cover_request_outstanding) {
 		lv_obj_set_hidden(cover_placeholder_icon, false);
 	} else {
 		lv_obj_set_hidden(cover_placeholder_icon, true);
@@ -1051,6 +1057,7 @@ bool player_cover_copy(int size, cover_image_t *out, uint64_t *id) {
 static char cover_shown_path[512];
 
 static void reload_cover(const char *filepath);
+static void apply_cover_result(void);
 
 // Shows the placeholder and asks the worker for the album art of `filepath`.
 // Nothing is read or decoded here: on the X1600E that work is seconds long,
@@ -1304,10 +1311,12 @@ static void slider_over_waveform(bool over) {
 #define STUDIO_COVER_MAX_PCT 83
 
 static lv_obj_t *studio_bg;		  // the blurred sleeve, the size of the screen
+static lv_obj_t *studio_preview_reflection;
 static lv_obj_t *studio_box;	  // what everything else is laid out on
 static lv_obj_t *studio_head;	  // title and artist across the top
 static lv_obj_t *studio_text_col; // the two of them, stacked and centred
 static lv_obj_t *studio_cover;
+static lv_obj_t *studio_preview_img;
 static lv_obj_t *studio_empty;		  // the square shown where a track has no artwork
 static lv_obj_t *studio_empty_icon;
 static lv_obj_t *studio_quality;	  // the icon and the format line under the sleeve
@@ -1446,6 +1455,27 @@ static void lyrics_note_show(const char *tag) {
 // The column's scroll position, for its step animation.
 static void lyrics_scroll_exec(void *obj, int32_t y) { lv_obj_scroll_to_y(obj, y, LV_ANIM_OFF); }
 
+static const char *lyrics_display_text(const char *text, bool strip_prefix) {
+	if (strip_prefix && strncmp(text, "v1:", 3) == 0) {
+		text += 3;
+		if (*text == ' ') {
+			text++;
+		}
+	}
+	return *text ? text : " ";
+}
+
+void player_lyrics_refresh_text(void) {
+	if (!lyrics_view || !lyrics_loaded) {
+		return;
+	}
+	bool strip_prefix = config_get_bool("player", "lyrics_strip_v1", false);
+	for (int i = 0; i < lyrics_cur.count; i++) {
+		lv_label_set_text(lv_obj_get_child(lyrics_view, i), lyrics_display_text(lyrics_cur.lines[i].text, strip_prefix));
+	}
+	lyrics_centred = false;
+}
+
 // The column's lines, one label each, from lyrics_cur.
 static void lyrics_fill(void) {
 	if (!lyrics_view) {
@@ -1469,9 +1499,10 @@ static void lyrics_fill(void) {
 	}
 	lyrics_note_show(NULL);
 
+	bool strip_prefix = config_get_bool("player", "lyrics_strip_v1", false);
 	for (int i = 0; i < lyrics_cur.count; i++) {
 		lv_obj_t *line = lv_label_create(lyrics_view);
-		lv_label_set_text(line, lyrics_cur.lines[i].text[0] ? lyrics_cur.lines[i].text : " ");
+		lv_label_set_text(line, lyrics_display_text(lyrics_cur.lines[i].text, strip_prefix));
 		lv_label_set_long_mode(line, LV_LABEL_LONG_WRAP);
 		lv_obj_set_width(line, lv_pct(100));
 		lv_obj_set_style_text_align(line, LV_TEXT_ALIGN_CENTER, 0);
@@ -1682,6 +1713,16 @@ static void lyrics_head_sync(void) {
 	scrolltext_set(lyrics_head_artist, lv_label_get_text(song_artist_label));
 }
 
+static void preview_reflection_opacity(void) {
+	if (!preview_reflection.pixels) {
+		return;
+	}
+	lv_opa_t alpha = current_backdrop.pixels ? preview_opacity : LV_OPA_COVER;
+	lv_opa_t menu_alpha = lv_obj_get_style_bg_image_opa(player_menu, 0);
+	lv_obj_set_style_image_opa(menu_preview_reflection, (alpha * menu_alpha + 127) / 255, 0);
+	lv_obj_set_style_image_opa(studio_preview_reflection, alpha, 0);
+}
+
 static void lyrics_backdrop_apply(void) {
 	if (layout_studio_now) {
 		lyrics_bg_opacity = LV_OPA_TRANSP;
@@ -1713,6 +1754,7 @@ static void lyrics_backdrop_apply(void) {
 		lv_obj_remove_local_style_prop(player_menu, LV_STYLE_BG_IMAGE_OPA, 0);
 	}
 	lyrics_bg_opacity = opacity;
+	preview_reflection_opacity();
 }
 
 static void lyrics_backdrop_ready_exec(void *obj, int32_t opacity) {
@@ -1848,11 +1890,13 @@ static void lyrics_progress_apply(int32_t progress) {
 	int32_t away = -(int32_t)cover_box_w * progress / LYRICS_FULL;
 	if (layout_studio_now) {
 		lyrics_shift(studio_cover, away);
+		lyrics_shift(studio_preview_img, away);
 		lyrics_shift(studio_empty, away);
 		lyrics_shift(studio_quality, away);
 		return;
 	}
 	lyrics_shift(cover_img, away);
+	lyrics_shift(cover_preview_img, away);
 	lyrics_shift(cover_placeholder_icon, away);
 	if (!layout_alt_now) {
 		return; // the names stay in their row below the sleeve
@@ -2711,6 +2755,8 @@ static void studio_place(void) {
 
 	lv_obj_set_size(studio_cover, size, size);
 	lv_obj_set_pos(studio_cover, cover_x, cover_y);
+	lv_obj_set_size(studio_preview_img, size, size);
+	lv_obj_set_pos(studio_preview_img, cover_x, cover_y);
 
 	// The same square, so a track with no artwork keeps the arrangement rather
 	// than leaving a bare screen.
@@ -2728,27 +2774,23 @@ static void studio_refresh_cover(void) {
 	if (!studio_cover) {
 		return;
 	}
-	bool have = current_cover.pixels != NULL;
-	lv_image_set_src(studio_cover, have ? &current_cover.dsc : NULL);
-	if (have) {
-		lv_obj_set_hidden(studio_cover, false);
-	} else {
-		lv_obj_set_hidden(studio_cover, true);
-	}
+	bool full = current_cover.pixels != NULL;
+	bool preview = cover_preview.pixels != NULL;
+	lv_image_set_src(studio_cover, full ? &current_cover.dsc : NULL);
+	lv_image_set_src(studio_preview_img, preview ? &cover_preview.dsc : NULL);
+	lv_obj_set_hidden(studio_cover, !full);
+	lv_obj_set_hidden(studio_preview_img, !preview);
 
 	// One of the two squares is always up. Without this a track with no artwork
 	// left the arrangement with nothing in it at all: no sleeve, no blurred
 	// background behind it, and the page's own colour across the whole screen.
 	if (studio_empty) {
-		if (have) {
-			lv_obj_set_hidden(studio_empty, true);
-		} else {
-			lv_obj_set_hidden(studio_empty, false);
-		}
+		lv_obj_set_hidden(studio_empty, full || preview);
 	}
 	if (studio_empty_icon) {
 		// The same mark the full-width cover panel stands in with: the note, the
 		// headphones for a book, the aerial for a station.
+		lv_obj_set_hidden(studio_empty_icon, cover_request_outstanding);
 		lv_image_set_src(studio_empty_icon, lv_image_get_src(cover_placeholder_icon));
 		lv_obj_set_style_image_recolor(studio_empty_icon, theme()->text_secondary, 0);
 	}
@@ -2761,6 +2803,7 @@ static void studio_refresh_cover(void) {
 			lv_obj_set_hidden(studio_bg, true);
 		}
 	}
+	lv_obj_set_hidden(studio_preview_reflection, !preview_reflection.pixels);
 }
 
 // In the standard arrangement the title is lowered until the middle of its
@@ -2819,6 +2862,7 @@ static void studio_take_back(void) {
 	if (studio_bg) {
 		lv_obj_set_hidden(studio_bg, true);
 	}
+	lv_obj_set_hidden(studio_preview_reflection, true);
 	if (studio_empty) {
 		lv_obj_set_hidden(studio_empty, true);
 	}
@@ -2839,7 +2883,7 @@ static void studio_take_back(void) {
 		}
 		// The picture at full width comes back, and the note with it when there
 		// is no picture. studio_up is already down, so cover_show() agrees.
-		cover_show(current_cover.pixels != NULL);
+		cover_show();
 		if (format_label && song_side_obj) {
 			lv_obj_set_parent(format_label, song_side_obj);
 			lv_obj_set_style_text_align(format_label, LV_TEXT_ALIGN_RIGHT, 0);
@@ -2935,7 +2979,7 @@ static void studio_put(void) {
 		// and two of them meeting at the controls is a seam across the screen.
 		lv_obj_set_style_bg_image_opa(player_menu, LV_OPA_TRANSP, 0);
 	}
-	cover_show(current_cover.pixels != NULL);
+	cover_show();
 
 	lv_obj_set_hidden(studio_box, false);
 	lv_obj_move_foreground(studio_box);
@@ -3302,6 +3346,16 @@ static void cover_request_size(int *w, int *h) {
 	*h = layout_studio_now ? *w : cover_box_h;
 }
 
+static int cover_request_backdrop_height(void) {
+	return layout_studio_now ? backdrop_studio_h : backdrop_h;
+}
+
+void player_prefetch_album_cover(const char *path) {
+	int w, h;
+	cover_request_size(&w, &h);
+	coverloader_prefetch_album(path, w, h, backdrop_w, cover_request_backdrop_height(), layout_studio_now);
+}
+
 // The next track's cover, made and kept in the cache while this one plays, so
 // that skipping to it, or reaching it, finds it ready instead of decoding it
 // then. Only with the screen on: with it off nobody sees the cover arrive, and
@@ -3319,6 +3373,101 @@ static void prefetch_next_cover(void) {
 	coverloader_prefetch_player(next, w, h);
 }
 
+#define COVER_PREVIEW_FADE_MS 200
+
+static void cover_preview_opacity(void *obj, int32_t opacity) {
+	(void)obj;
+	preview_opacity = (lv_opa_t)opacity;
+	lv_obj_set_style_image_opa(cover_preview_img, preview_opacity, 0);
+	lv_obj_set_style_image_opa(studio_preview_img, preview_opacity, 0);
+	preview_reflection_opacity();
+}
+
+static void clear_preview_sleeve(void) {
+	if (!cover_preview.pixels) {
+		return;
+	}
+	lv_anim_delete(cover_preview_img, cover_preview_opacity);
+	lv_obj_set_hidden(cover_preview_img, true);
+	lv_obj_set_hidden(studio_preview_img, true);
+	lv_image_set_src(cover_preview_img, NULL);
+	lv_image_set_src(studio_preview_img, NULL);
+	cover_free(&cover_preview);
+}
+
+static void clear_preview_reflection(void) {
+	if (!preview_reflection.pixels) {
+		return;
+	}
+	lv_obj_set_hidden(menu_preview_reflection, true);
+	lv_obj_set_hidden(studio_preview_reflection, true);
+	lv_image_set_src(menu_preview_reflection, NULL);
+	lv_image_set_src(studio_preview_reflection, NULL);
+	cover_free(&preview_reflection);
+}
+
+static void cover_preview_fade_done(lv_anim_t *anim) {
+	(void)anim;
+	clear_preview_sleeve();
+	if (current_backdrop.pixels) {
+		clear_preview_reflection();
+	}
+}
+
+static void fade_cover_preview(void) {
+	if (!cover_preview.pixels) {
+		return;
+	}
+	lv_anim_t anim;
+	lv_anim_init(&anim);
+	lv_anim_set_var(&anim, cover_preview_img);
+	lv_anim_set_exec_cb(&anim, cover_preview_opacity);
+	lv_anim_set_values(&anim, LV_OPA_COVER, LV_OPA_TRANSP);
+	lv_anim_set_duration(&anim, COVER_PREVIEW_FADE_MS);
+	lv_anim_set_completed_cb(&anim, cover_preview_fade_done);
+	if (!lv_anim_start(&anim)) {
+		cover_preview_fade_done(NULL);
+	}
+}
+
+static void show_cover_preview(void) {
+	int w, h;
+	cover_request_size(&w, &h);
+	lv_obj_set_size(cover_preview_img, w, h);
+	lv_image_set_src(cover_preview_img, &cover_preview.dsc);
+	lv_obj_center(cover_preview_img);
+	if (preview_reflection.pixels) {
+		lv_image_set_src(menu_preview_reflection, &preview_reflection.dsc);
+		lv_image_set_src(studio_preview_reflection, &preview_reflection.dsc);
+		lv_obj_set_hidden(menu_preview_reflection, layout_studio_now);
+		set_over_cover(true);
+	}
+	cover_preview_opacity(NULL, LV_OPA_COVER);
+	cover_show();
+	if (layout_studio_now) {
+		studio_refresh_cover();
+	}
+}
+
+static void discard_staged_album_cover(void) {
+	staged_track_path[0] = '\0';
+	staged_album_path[0] = '\0';
+}
+
+void player_stage_album_cover(const char *track_path, const char *album_path) {
+	snprintf(staged_track_path, sizeof(staged_track_path), "%s", track_path);
+	snprintf(staged_album_path, sizeof(staged_album_path), "%s", album_path);
+}
+
+static void apply_cover_preview(void) {
+	cover_image_t medium, reflection;
+	if (coverloader_take_player_preview(&medium, &reflection)) {
+		cover_preview = medium;
+		preview_reflection = reflection;
+		show_cover_preview();
+	}
+}
+
 // Throws away what is on screen and asks for the artwork of `filepath`. The
 // half of refresh_cover() that runs once it is known that the picture really is
 // changing.
@@ -3328,9 +3477,11 @@ static void reload_cover(const char *filepath) {
 	}
 
 	// Detach the old pixels before freeing them, so nothing can draw from a
-	// buffer that's already gone. The placeholder covers the gap while the
-	// worker decodes.
+	// buffer that's already gone.
+	clear_preview_sleeve();
+	clear_preview_reflection();
 	lv_image_set_src(cover_img, NULL);
+	lv_image_set_src(studio_cover, NULL);
 	lv_obj_set_style_bg_image_src(player_menu, NULL, 0);
 	// The blur of the picture going away goes with it, from behind the words
 	// too: until the new one is made they are on a plain dark page.
@@ -3340,9 +3491,10 @@ static void reload_cover(const char *filepath) {
 	}
 	cover_free(&current_cover);
 	cover_free(&current_backdrop);
+	cover_request_outstanding = filepath && filepath[0];
 	bar_over_player_update();
 
-	cover_show(false);
+	cover_show();
 	// Studio holds pointers to both of those, so it is told in the same breath:
 	// its sleeve and its background come down and the empty square goes up for
 	// as long as the decode takes.
@@ -3358,9 +3510,8 @@ static void reload_cover(const char *filepath) {
 	lv_obj_invalidate(cover_panel);
 	lv_obj_invalidate(player_menu);
 
-	if (filepath && filepath[0]) {
+	if (cover_request_outstanding) {
 		backdrop_is_studio = layout_studio_now;
-		cover_set_backdrop_upright(backdrop_is_studio);
 
 		// The sleeve is asked for at the size the arrangement in force will
 		// draw it. A picture that does not match its widget is resampled by
@@ -3371,17 +3522,23 @@ static void reload_cover(const char *filepath) {
 		// being spent again and again on an answer that never changes.
 		int cover_w, cover_h;
 		cover_request_size(&cover_w, &cover_h);
-		coverloader_request_player(filepath, cover_w, cover_h, backdrop_w,
-								   backdrop_is_studio ? backdrop_studio_h : backdrop_h);
-		cover_request_outstanding = true;
+		const char *album_path = strcmp(filepath, staged_track_path) == 0 ? staged_album_path : NULL;
+		bool ready = coverloader_request_player(filepath, cover_w, cover_h, backdrop_w,
+												cover_request_backdrop_height(), backdrop_is_studio, album_path);
+		if (ready) {
+			apply_cover_result(); // install the full pair before the first frame
+		} else {
+			apply_cover_preview(); // includes any paired preview prepared while browsing
+		}
 
 		// The collector rides on the progress timer too; make sure it is
 		// ticking even when nothing is playing (paused player, theme change).
 		lv_timer_resume(progress_slider_timer);
 		cover_poll_start();
 	} else {
-		cover_request_outstanding = false;
+		coverloader_release_player();
 	}
+	discard_staged_album_cover();
 }
 
 // A track change.
@@ -3401,8 +3558,20 @@ static void refresh_cover(const char *filepath) {
 		return;
 
 	snprintf(cover_shown_path, sizeof(cover_shown_path), "%s", filepath ? filepath : "");
+	bool from_album = staged_track_path[0] && strcmp(cover_shown_path, staged_track_path) == 0;
+	if (!from_album) {
+		discard_staged_album_cover();
+	}
 
-	if (cover_shown_id != 0 && current_cover.pixels && filepath && filepath[0]) {
+	uint64_t id = 0;
+	if (from_album && cover_shown_id && current_cover.pixels && cover_known_id(filepath, &id) &&
+		id == cover_shown_id) {
+		cover_id_state = COVER_ID_IDLE;
+		discard_staged_album_cover();
+		return;
+	}
+
+	if (!from_album && cover_shown_id != 0 && current_cover.pixels && filepath && filepath[0]) {
 		cover_id_state = COVER_ID_NEW_TRACK;
 		coverloader_request_player_id(filepath);
 		lv_timer_resume(progress_slider_timer);
@@ -3411,7 +3580,7 @@ static void refresh_cover(const char *filepath) {
 	}
 
 	cover_id_state = COVER_ID_IDLE;
-	cover_incoming_id = 0;
+	cover_incoming_id = id;
 	reload_cover(filepath);
 }
 
@@ -3438,6 +3607,7 @@ static void apply_cover_id_result(void) {
 	// The same picture: the cover, the backdrop, the sleeve colour and the
 	// chrome all stay exactly as they are. This is the whole point.
 	if (id != 0 && id == cover_shown_id) {
+		discard_staged_album_cover();
 		return;
 	}
 
@@ -3459,7 +3629,8 @@ static void apply_cover_result(void) {
 	bool has_cover = coverloader_take_player(&new_cover, &new_backdrop, &finished);
 
 	if (!finished) {
-		return; // still decoding; the placeholder stays up
+		apply_cover_preview();
+		return;
 	}
 	cover_request_outstanding = false;
 
@@ -3483,7 +3654,7 @@ static void apply_cover_result(void) {
 		lv_obj_set_size(cover_img, current_cover.dsc.header.w, current_cover.dsc.header.h);
 		lv_obj_center(cover_img);
 
-		cover_show(true);
+		cover_show();
 
 		if (new_backdrop.pixels) {
 			current_backdrop = new_backdrop;
@@ -3517,6 +3688,8 @@ static void apply_cover_result(void) {
 		lv_obj_invalidate(player_menu);
 	}
 	if (!has_cover) {
+		apply_cover_preview(); // a prepared thumbnail can still survive a failed full decode
+		cover_show();
 		cover_shown_id = 0; // nothing to compare the next track against
 		lyrics_bg_forget(); // no picture, nothing to blur
 	}
@@ -3529,6 +3702,9 @@ static void apply_cover_result(void) {
 	// rather than asked on a timer.
 	if (layout_studio_now) {
 		studio_refresh_cover();
+	}
+	if (has_cover) {
+		fade_cover_preview();
 	}
 	// No artwork: the placeholder is already showing.
 
@@ -5217,6 +5393,14 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_style_pad_ver(player_menu, menu_pad_ver, 0);
 	lv_obj_set_style_pad_gap(player_menu, menu_gap, 0);
 	lv_obj_set_scrollable(player_menu, false);
+	// Above the final background image and behind the controls, so the
+	// preview reflection fades out in step with the preview sleeve.
+	menu_preview_reflection = lv_image_create(player_menu);
+	lv_obj_set_ignore_layout(menu_preview_reflection, true);
+	lv_obj_set_size(menu_preview_reflection, cfg->screen_width, menu_height);
+	lv_obj_center(menu_preview_reflection);
+	lv_image_set_inner_align(menu_preview_reflection, LV_IMAGE_ALIGN_STRETCH);
+	lv_obj_set_hidden(menu_preview_reflection, true);
 
 	// Track info: the text on the left, the star and the format on the right.
 	lv_obj_t *song_info = lv_obj_create(player_menu);
@@ -5657,6 +5841,12 @@ void player_init(gui_config_t *cfg) {
 	cover_img = lv_image_create(cover_panel);
 	lv_obj_center(cover_img);
 	lv_obj_set_hidden(cover_img, true);
+	// Keep automatic preview zoom on its own widget. The full-size cover uses
+	// native pixels, with the preview fading out over it after the handoff.
+	cover_preview_img = lv_image_create(cover_panel);
+	lv_image_set_inner_align(cover_preview_img, LV_IMAGE_ALIGN_COVER);
+	lv_obj_center(cover_preview_img);
+	lv_obj_set_hidden(cover_preview_img, true);
 
 	// ---------------------------------------------------------------------
 	// Studio: the blurred sleeve behind the whole screen, and everything else
@@ -5680,6 +5870,13 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_clickable(studio_bg, false);
 	lv_obj_set_hidden(studio_bg, true);
 	lv_obj_move_background(studio_bg);
+	studio_preview_reflection = lv_image_create(player_screen);
+	lv_obj_set_ignore_layout(studio_preview_reflection, true);
+	lv_obj_set_size(studio_preview_reflection, cfg->screen_width, cfg->screen_height);
+	lv_obj_set_pos(studio_preview_reflection, 0, 0);
+	lv_image_set_inner_align(studio_preview_reflection, LV_IMAGE_ALIGN_STRETCH);
+	lv_obj_move_to_index(studio_preview_reflection, 1);
+	lv_obj_set_hidden(studio_preview_reflection, true);
 
 	studio_box_w = cover_size;
 	studio_box_h = (int)cfg->screen_height - STUDIO_CONTROLS_H - 2 * (menu_gap - PLAYER_MENU_GAP);
@@ -5722,6 +5919,10 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_ignore_layout(studio_cover, true);
 	lv_image_set_inner_align(studio_cover, LV_IMAGE_ALIGN_STRETCH);
 	lv_obj_set_clickable(studio_cover, false);
+	studio_preview_img = lv_image_create(studio_box);
+	lv_obj_set_ignore_layout(studio_preview_img, true);
+	lv_image_set_inner_align(studio_preview_img, LV_IMAGE_ALIGN_COVER);
+	lv_obj_set_hidden(studio_preview_img, true);
 
 	// What stands in the sleeve's place when the track has no artwork: the same
 	// surface and the same mark the full-width cover panel uses, at the size

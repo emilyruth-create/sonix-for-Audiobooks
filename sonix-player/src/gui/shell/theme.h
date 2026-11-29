@@ -5,8 +5,7 @@
 
 #include "lvgl/lvgl.h"
 
-// The handful of colours the whole UI is built from. Two presets (dark and
-// light) live in theme.c; everything on screen pulls from the active one.
+// The colours the whole UI is built from. SimpleDark uses the dark palette.
 typedef struct {
 	lv_color_t screen_bg;	   // page background
 	lv_color_t surface;		   // list rows, cards
@@ -67,8 +66,16 @@ void theme_notify_screen_shown(lv_obj_t *screen);
 const theme_palette_t *theme(void);
 bool theme_is_dark(void);
 
-// Switches between the two presets and repaints the UI.
-void theme_toggle(void);
+typedef enum {
+	THEME_MODE_DARK,
+	THEME_MODE_LIGHT,
+	THEME_MODE_SIMPLE_DARK,
+	THEME_MODE_COUNT,
+} theme_mode_t;
+
+#define THEME_SIMPLE_DARK_GAP 20
+theme_mode_t theme_get_mode(void);
+void theme_set_mode(theme_mode_t mode);
 
 // The accent colour, chosen from a fixed set of presets (Appearance > Accent
 // colour): 0 blue (default), 1 orange, 2 yellow, 3 green, 4 purple, 5 pink.
@@ -77,9 +84,6 @@ void theme_toggle(void);
 lv_color_t theme_accent_preset(int index);
 int theme_get_accent(void);
 void theme_set_accent(int index);
-
-// Picks a specific theme rather than flipping; no-op when already active.
-void theme_set_dark(bool dark);
 
 // The dynamic tint (Appearance > Dynamic tint): the neutral colours --
 // backgrounds, cards, the status bar -- borrow the accent's hue, the way

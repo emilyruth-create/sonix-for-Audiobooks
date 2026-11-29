@@ -320,7 +320,7 @@ typedef struct {
 	// row_y().
 	int head_height;	  // the album head and the gap under it; 0 with no head
 	lv_obj_t *head;		  // cover, title, artist and album details
-	lv_obj_t *head_cover;
+	lv_obj_t *head_cover, *head_cover_detail;
 	lv_obj_t *head_gradient;
 	cover_image_t head_gradient_tile;
 	uint16_t head_gradient_top, head_gradient_base;
@@ -349,7 +349,8 @@ typedef struct {
 	bool head_cover_requested;
 	bool head_cover_settled;
 	bool head_has_cover;
-	cover_image_t head_image;
+	cover_image_t head_image, head_preview;
+	char head_cover_path[512];
 	int *disc_first;	  // the first row of each disc, on a record of more than one
 	uint16_t *disc_no;	  // ...and which disc that row begins
 	lv_obj_t **disc_heads; // ...and the heading above it
@@ -943,14 +944,16 @@ static void album_art_opa_cb(void *obj, int32_t opacity) {
 	lv_obj_set_style_image_opa(obj, (lv_opa_t)opacity, 0);
 }
 
-static void album_art_fade_in(lv_obj_t *image) {
+static bool album_art_fade_in(lv_obj_t *image, lv_anim_completed_cb_t complete, void *ctx) {
 	lv_anim_t fade;
 	lv_anim_init(&fade);
 	lv_anim_set_var(&fade, image);
 	lv_anim_set_exec_cb(&fade, album_art_opa_cb);
 	lv_anim_set_values(&fade, LV_OPA_TRANSP, LV_OPA_COVER);
 	lv_anim_set_duration(&fade, ALBUM_ART_FADE_MS);
-	lv_anim_start(&fade);
+	lv_anim_set_user_data(&fade, ctx);
+	lv_anim_set_completed_cb(&fade, complete);
+	return lv_anim_start(&fade) != NULL;
 }
 
 static void album_art_reset_opacity(lv_obj_t *image) {
@@ -2013,7 +2016,7 @@ static void thumbs_update(panel_t *p) {
 				row->thumb_settled = true;
 				row_show_cover(row, &row->thumb.dsc);
 				if (on_screen && p->is_tracks && p->filter == LIBRARY_FILTER_ALBUM) {
-					album_art_fade_in(row->icon);
+					album_art_fade_in(row->icon, NULL, NULL);
 				}
 			} else if (finished) {
 				row->thumb_settled = true; // no artwork in this file
@@ -2086,7 +2089,7 @@ static void album_tile_click(lv_event_t *e) {
 	if (row_at(p, tile->index, &value, NULL)) {
 		char album[sizeof(p->filter_value)];
 		snprintf(album, sizeof(album), "%s", value);
-		medialist_open(album, LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ALBUM, album);
+		medialist_open_album(album, album, &tile->cover);
 	}
 }
 
@@ -2528,34 +2531,17 @@ static void index_rebuild(panel_t *p, bool enabled, bool descending) {
 		return;
 	}
 
-	// Where each letter's rows begin.
-	//
-	// Taken from the counts the handle keeps as it goes past (see
-	// library_index_open): the first row of a bucket is the sum of the ones
-	// before it. That holds only because bucket order and collation order are
-	// the same thing: '#' covers the groups the collation files above A, A-Z is
-	// Latin folded to its first letter, and the last bucket is everything filed
-	// below Z.
-	//
-	// A list of paths has no handle and no counts, so it walks its own names --
-	// those lists are a playlist long, not a library long.
+	// Use positions recorded during the ordered query. In Artist Z-A the
+	// artist groups descend while each group's album titles still ascend.
+	// Path-backed lists have no query handle, so walk their own names.
 	int first[INDEX_BUCKETS];
 	for (int i = 0; i < INDEX_BUCKETS; i++) {
 		first[i] = -1;
 	}
 
-	int counts[LIBRARY_INDEX_BUCKETS];
-	if (!p->from_paths && library_index_buckets(p->ix, counts)) {
-		int seen = 0;
-		for (int bucket = 0; bucket < INDEX_BUCKETS; bucket++) {
-			if (counts[bucket] > 0) {
-				// Ascending, the bucket starts after everything before it.
-				// Descending, the list is the same rows read from the other
-				// end, so it starts that far from the bottom.
-				first[bucket] = descending ? p->count - seen - counts[bucket] : seen;
-				seen += counts[bucket];
-			}
-		}
+	if (!p->from_paths && library_index_bucket_rows(p->ix, first)) {
+		// Positions follow the actual query order, including artist groups in
+		// Z-A order whose albums remain A-Z and unnamed artists placed last.
 	} else if (p->from_paths) {
 		for (int i = 0; i < p->entries_count; i++) {
 			int bucket = library_index_slot(library_index_letter(p->entries[i].name));
@@ -2955,6 +2941,19 @@ static library_filter_t filter_for(library_list_t kind) {
 	}
 }
 
+static bool head_cover_matches(const panel_t *p, const char *path) {
+	if (!p->head_cover_settled || !p->head_has_cover) {
+		return false;
+	}
+	if (!strcmp(path, p->head_cover_path)) {
+		return true;
+	}
+	// Siblings can have different embedded covers. Only pass the header
+	// through when the artwork identities are already known to match.
+	uint64_t selected, shown;
+	return cover_known_id(path, &selected) && cover_known_id(p->head_cover_path, &shown) && selected == shown;
+}
+
 static void row_clicked_cb(lv_event_t *e) {
 	if (player_sheet_drag_active() || switcher_back_drag_active()) {
 		return; // a swipe across the list, not a tap
@@ -2977,14 +2976,8 @@ static void row_clicked_cb(lv_event_t *e) {
 		return;
 	}
 
-	// Which pool row was hit.
-	int index = -1;
-	for (int i = 0; i < ROW_POOL; i++) {
-		if (p->rows[i].button == button) {
-			index = p->rows[i].index;
-			break;
-		}
-	}
+	row_t *row = row_of_button(p, button);
+	int index = row ? row->index : -1;
 	if (index < 0 || index >= p->count) {
 		return;
 	}
@@ -3040,6 +3033,9 @@ static void row_clicked_cb(lv_event_t *e) {
 			}
 		}
 
+		if (head_cover_matches(p, path)) {
+			player_stage_album_cover(path, p->head_cover_path);
+		}
 		if (queued) {
 			// If this list is an album, say so: "play consecutive albums"
 			// needs to know which record is ending to pick the next one.
@@ -3063,7 +3059,12 @@ static void row_clicked_cb(lv_event_t *e) {
 		medialist_open(name, LIBRARY_LIST_ALBUMS, filter_for(p->kind), name);
 		return;
 	}
-	medialist_open(name, LIBRARY_LIST_TRACKS, filter_for(p->kind), name);
+	if (p->kind == LIBRARY_LIST_ALBUMS) {
+		const cover_image_t *preview = row->has_thumb && !strcmp(path, row->thumb_path) ? &row->thumb : NULL;
+		medialist_open_album(name, name, preview);
+	} else {
+		medialist_open(name, LIBRARY_LIST_TRACKS, filter_for(p->kind), name);
+	}
 }
 
 // One of the small transparent glyph buttons that sit on the title row.
@@ -3411,6 +3412,9 @@ static void screen_unloaded_cb(lv_event_t *e) {
 	selection_stop(lv_event_get_user_data(e));
 	panel_t *p = lv_event_get_user_data(e);
 	panel_abandon_thumbs(p);
+	if (p->head) {
+		coverloader_cancel_album_prefetch();
+	}
 	if (p->grid) {
 		album_grid_clear();
 	}
@@ -4096,6 +4100,9 @@ static void screen_loaded_cb(lv_event_t *e) {
 	panel_t *p = lv_event_get_user_data(e);
 	if (p) {
 		window_update(p);
+		if (p->head_cover_settled && p->head_has_cover) {
+			player_prefetch_album_cover(p->head_cover_path);
+		}
 	}
 }
 
@@ -4853,6 +4860,9 @@ static void page_paint(panel_t *p) {
 	lv_color_t bar = lv_color_darken(p->tint_bg, LV_OPA_20);
 	lv_color_t bar_ink = tint_luma(bar) >= TINT_LIGHT_FROM ? lv_color_hex(0x161616) : lv_color_white();
 	topbar_tint_on_screen(p->screen, t, bar, bar_ink);
+	if (p->head && p->head_titled) {
+		topbar_title_background(p->screen, true, t ? p->tint_bg : theme()->screen_bg);
+	}
 
 	head_paint(p);
 }
@@ -4998,9 +5008,11 @@ static void head_clear(panel_t *p) {
 	head_durations_clear(p);
 	if (p->head) {
 		coverloader_release(COVERLOADER_ALBUM_HEAD);
+		coverloader_cancel_album_prefetch();
 		lv_obj_delete(p->head); // the picture goes before its pixels do
 		p->head = NULL;
 		p->head_cover = NULL;
+		p->head_cover_detail = NULL;
 		p->head_title = NULL;
 		p->head_artist = NULL;
 		p->head_meta = NULL;
@@ -5016,15 +5028,18 @@ static void head_clear(panel_t *p) {
 	if (p->sel_blur) {
 		lv_obj_set_hidden(p->sel_blur, true);
 	}
+	cover_free(&p->head_preview);
 	if (p->head_has_cover) {
 		cover_free(&p->head_image);
 		p->head_has_cover = false;
 	}
 	p->head_cover_requested = false;
 	p->head_cover_settled = false;
+	p->head_cover_path[0] = '\0';
 	p->head_height = 0;
 	p->head_title_top = 0;
 	p->head_titled = false;
+	topbar_title_background(p->screen, false, theme()->screen_bg);
 }
 
 // The head is in the theme's colours, which are hand-set on the artist and the
@@ -5033,6 +5048,7 @@ static void head_theme_refresh(void) {
 	if (panel_tracks.head) {
 		head_background_paint(&panel_tracks);
 		head_paint(&panel_tracks);
+		head_bar_update(&panel_tracks);
 	}
 }
 
@@ -5102,7 +5118,7 @@ static lv_obj_t *head_action(lv_obj_t *parent, const lv_image_dsc_t *icon, const
 	return button;
 }
 
-static void head_build(panel_t *p) {
+static void head_build(panel_t *p, const cover_image_t *preview) {
 	head_clear(p);
 
 	library_album_info_t info;
@@ -5148,6 +5164,27 @@ static void head_build(panel_t *p) {
 	lv_obj_set_style_image_recolor_opa(p->head_cover, LV_OPA_COVER, 0);
 	lv_obj_set_clickable(p->head_cover, false);
 	lv_obj_set_style_margin_bottom(p->head_cover, 10, 0);
+
+	// Own the pixels before the source list recycles or releases its rows.
+	if (preview && preview->pixels) {
+		uint8_t *pixels = malloc(preview->dsc.data_size);
+		if (pixels) {
+			memcpy(pixels, preview->pixels, preview->dsc.data_size);
+			p->head_preview = *preview;
+			p->head_preview.pixels = pixels;
+			p->head_preview.dsc.data = pixels;
+			lv_obj_set_style_image_recolor_opa(p->head_cover, LV_OPA_TRANSP, 0);
+			lv_obj_set_style_bg_opa(p->head_cover, LV_OPA_TRANSP, 0);
+			lv_image_set_inner_align(p->head_cover, LV_IMAGE_ALIGN_CONTAIN);
+			lv_image_set_src(p->head_cover, &p->head_preview.dsc);
+		}
+	}
+
+	p->head_cover_detail = lv_image_create(p->head_cover);
+	lv_obj_set_size(p->head_cover_detail, HEAD_COVER_SIZE, HEAD_COVER_SIZE);
+	lv_image_set_inner_align(p->head_cover_detail, LV_IMAGE_ALIGN_CENTER);
+	lv_obj_center(p->head_cover_detail);
+	lv_obj_set_clickable(p->head_cover_detail, false);
 
 	p->head_title = head_line(p->head, p->title, &font_ui_28, true);
 	lv_obj_add_style(p->head_title, &theme_style_text, 0);
@@ -5196,11 +5233,10 @@ static void head_build(panel_t *p) {
 	// has that picture up in the player already, with its colour worked out:
 	// the head starts with it, scaled on the spot, instead of with the glyph
 	// and the theme's colours while the loader gets to it.
-	// Made from the player's own cover of that track, so a record already
-	// played comes straight from the player's table, and one shown here first
-	// is in it when it plays.
-	char path[512] = "";
-	if (row_path_copy(p, 0, path, sizeof(path)) && head_from_player(p, path)) {
+	// Reuse the player's cached cover when available; otherwise the worker
+	// uses the prepared album thumbnail.
+	char *path = p->head_cover_path;
+	if (row_path_copy(p, 0, path, sizeof(p->head_cover_path)) && head_from_player(p, path)) {
 		p->head_cover_requested = true;
 		p->head_cover_settled = true;
 	} else if (path[0]) {
@@ -5217,21 +5253,32 @@ static void head_build(panel_t *p) {
 	}
 }
 
-// Puts `image` at the head, in place of whatever picture was there, and the
-// page in its colours. The head owns it from here.
+static void head_drop_preview(panel_t *p) {
+	lv_image_set_src(p->head_cover, NULL);
+	cover_free(&p->head_preview);
+}
+
+static void head_cover_fade_done(lv_anim_t *fade) {
+	head_drop_preview(lv_anim_get_user_data(fade));
+}
+
+// The head owns the medium artwork and fades it over the visible thumbnail.
 static void head_show_image(panel_t *p, const cover_image_t *image) {
-	lv_image_set_src(p->head_cover, NULL); // let go of the old pixels first
-	if (p->head_has_cover) {
-		cover_free(&p->head_image);
-	}
+	lv_obj_t *detail = p->head_cover_detail;
+	lv_anim_delete(detail, album_art_opa_cb);
+	lv_image_set_src(detail, NULL);
+	cover_free(&p->head_image);
 	p->head_image = *image;
-	p->head_image.dsc.data = p->head_image.pixels; // the struct moved, the buffer did not
+	p->head_image.dsc.data = p->head_image.pixels;
 	p->head_has_cover = true;
-	lv_obj_remove_style(p->head_cover, &theme_style_icon, 0);
-	lv_obj_set_style_image_recolor_opa(p->head_cover, LV_OPA_TRANSP, 0);
 	lv_obj_set_style_bg_opa(p->head_cover, LV_OPA_TRANSP, 0);
-	lv_image_set_src(p->head_cover, &p->head_image.dsc);
-	album_art_fade_in(p->head_cover);
+	if (!p->head_preview.pixels)
+		lv_image_set_src(p->head_cover, NULL);
+	lv_image_set_src(detail, &p->head_image.dsc);
+	if (!album_art_fade_in(detail, head_cover_fade_done, p)) {
+		album_art_reset_opacity(detail);
+		head_drop_preview(p);
+	}
 	if (!album_head_muted && tint_from_cover(p)) {
 		p->tinted = true;
 		page_paint(p);
@@ -5275,6 +5322,9 @@ static bool head_poll(panel_t *p) {
 	if (coverloader_take(COVERLOADER_ALBUM_HEAD, &image, &finished)) {
 		head_show_image(p, &image);
 		p->head_cover_settled = true;
+		if (lv_screen_active() == p->screen) {
+			player_prefetch_album_cover(p->head_cover_path);
+		}
 		return false;
 	}
 	if (finished) {
@@ -5311,6 +5361,7 @@ static void head_bar_update(panel_t *p) {
 	}
 	bool bar = p->head && p->head_titled;
 	lv_obj_set_hidden(p->head_bar, !bar);
+	topbar_title_background(p->screen, bar, p->tinted ? p->tint_bg : theme()->screen_bg);
 	if (p->sel_blur) {
 		bool blur = p->head && p->selecting && !bar;
 		lv_obj_set_hidden(p->sel_blur, !blur);
@@ -5330,12 +5381,12 @@ static void album_extras_clear(panel_t *p) {
 // Builds them for the list now loaded: disc headings on a record of more than
 // one disc, and the head when the alternative album view is on. The head
 // first, because the headings are placed under it.
-static void album_extras_build(panel_t *p) {
+static void album_extras_build(panel_t *p, const cover_image_t *preview) {
 	if (!panel_is_album(p)) {
 		return;
 	}
 	if (album_head) {
-		head_build(p);
+		head_build(p, preview);
 	}
 	album_places_load(p);
 
@@ -5379,7 +5430,7 @@ void medialist_set_album_head(bool on) {
 	p->corner_slots = on ? 0 : 1;
 	settingsrow_title_corner_slots(p->title_label, p->cfg, p->corner_slots);
 	album_extras_clear(p);
-	album_extras_build(p);
+	album_extras_build(p, NULL);
 	lv_obj_set_height(p->body, body_height(p));
 	lv_obj_scroll_to_y(p->list, 0, LV_ANIM_OFF);
 	p->saved_scroll = 0;
@@ -5566,7 +5617,8 @@ bool medialist_step_back_to_player(void) {
 	return true;
 }
 
-void medialist_open(const char *title, library_list_t kind, library_filter_t filter, const char *filter_value) {
+static void medialist_open_list(const char *title, library_list_t kind, library_filter_t filter,
+							   const char *filter_value, const cover_image_t *preview) {
 	last_stacked = NULL;
 	last_unchanged = NULL;
 
@@ -5741,7 +5793,7 @@ void medialist_open(const char *title, library_list_t kind, library_filter_t fil
 
 	// One album: the head, when it is on, and the disc headings.
 	album_extras_clear(p);
-	album_extras_build(p);
+	album_extras_build(p, preview);
 
 	if (p->grid) {
 		for (int i = 0; i < ROW_POOL; i++) {
@@ -5756,9 +5808,10 @@ void medialist_open(const char *title, library_list_t kind, library_filter_t fil
 	// letter at all (an artist's tracks gathered by record, Favourites in the
 	// order they were starred), and a strip of letters on those would point at
 	// rows that are not where it says.
-	p->index_wanted = by_name && ((kind == LIBRARY_LIST_TRACKS && filter == LIBRARY_FILTER_NONE) ||
-								   (kind == LIBRARY_LIST_ALBUMS && !artist_albums) || kind == LIBRARY_LIST_ARTISTS ||
-								   kind == LIBRARY_LIST_ALBUM_ARTISTS);
+	p->index_wanted = (by_name || (sort_can_artist(kind, filter) && albums_by_artist)) &&
+		((kind == LIBRARY_LIST_TRACKS && filter == LIBRARY_FILTER_NONE) ||
+		 (kind == LIBRARY_LIST_ALBUMS && !artist_albums) || kind == LIBRARY_LIST_ARTISTS ||
+		 kind == LIBRARY_LIST_ALBUM_ARTISTS);
 	index_rebuild(p, p->index_wanted, sortable && sort_is_desc(kind));
 
 	// The list's real height before anything is worked out from it. Until its
@@ -5798,6 +5851,14 @@ void medialist_open(const char *title, library_list_t kind, library_filter_t fil
 	} else {
 		switch_screen(p->screen);
 	}
+}
+
+void medialist_open(const char *title, library_list_t kind, library_filter_t filter, const char *filter_value) {
+	medialist_open_list(title, kind, filter, filter_value, NULL);
+}
+
+void medialist_open_album(const char *title, const char *album, const cover_image_t *preview) {
+	medialist_open_list(title, LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ALBUM, album, preview);
 }
 
 // A track list built from paths handed in rather than queried: a playlist's

@@ -53,7 +53,7 @@ static theme_palette_t palette_light = {
 // Whether the dark preset is the chosen one, kept apart from `active` because
 // with the dynamic tint on `active` points at a derived copy rather than at
 // either preset.
-static bool dark_selected = true;
+static theme_mode_t theme_mode = THEME_MODE_DARK;
 
 // The dynamic tint: the neutral colours -- backgrounds, cards, the status bar
 // -- borrow the accent's hue, the way Material You colours a system from one
@@ -146,7 +146,7 @@ static lv_color_t tint_with(lv_color_t c, lv_color_t accent, float strength) {
 
 // Points `active` at the chosen preset, or at a tinted copy of it.
 static void rebuild_active(void) {
-	theme_palette_t *base = dark_selected ? &palette_dark : &palette_light;
+	theme_palette_t *base = theme_mode == THEME_MODE_LIGHT ? &palette_light : &palette_dark;
 
 	if (!dynamic_tint) {
 		active = base;
@@ -223,7 +223,9 @@ void theme_init(void) {
 	lv_style_set_radius(&theme_style_slider_track, LV_RADIUS_CIRCLE);
 
 	// Whatever was chosen last time. Dark is the default for a first boot.
-	dark_selected = config_get_bool("ui", "dark_theme", true);
+	theme_mode_t fallback = config_get_bool("ui", "dark_theme", true) ? THEME_MODE_DARK : THEME_MODE_LIGHT;
+	long saved_mode = config_get_int("ui", "theme", fallback);
+	theme_mode = saved_mode >= 0 && saved_mode < THEME_MODE_COUNT ? (theme_mode_t)saved_mode : fallback;
 
 	// The accent as it was left; both palettes carry the same one.
 	accent_index = (int)config_get_int("ui", "accent", 0);
@@ -278,12 +280,7 @@ const theme_palette_t *theme(void) { return active; }
 
 bool theme_is_dark(void) { return active->dark; }
 
-void theme_set_dark(bool dark) {
-	if (active->dark == dark) {
-		return;
-	}
-	theme_toggle();
-}
+theme_mode_t theme_get_mode(void) { return theme_mode; }
 
 // Which palette the pages on screen were last walked for.
 //
@@ -374,11 +371,15 @@ static void refresh_all(void) {
 	}
 }
 
-void theme_toggle(void) {
-	dark_selected = !dark_selected;
+void theme_set_mode(theme_mode_t mode) {
+	if ((unsigned)mode >= THEME_MODE_COUNT || mode == theme_mode) {
+		return;
+	}
+	theme_mode = mode;
 	rebuild_active();
 	apply_palette();
 
+	config_set_int("ui", "theme", mode);
 	config_set_bool("ui", "dark_theme", active->dark);
 	config_save();
 

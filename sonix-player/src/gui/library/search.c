@@ -493,7 +493,7 @@ static void row_clicked_cb(lv_event_t *e) {
 	}
 	case CAT_ALBUMS:
 		if (row->name[0]) {
-			medialist_open(row->name, LIBRARY_LIST_TRACKS, LIBRARY_FILTER_ALBUM, row->name);
+			medialist_open_album(row->name, row->name, row->has_image ? &row->image : NULL);
 		}
 		break;
 	default:

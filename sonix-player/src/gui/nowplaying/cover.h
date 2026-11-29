@@ -99,6 +99,12 @@ bool cover_picture_known(const char *filepath);
 bool cover_load_player_images(const char *filepath, int cover_w, int cover_h, cover_image_t *cover_out,
 							  int backdrop_w, int backdrop_h, cover_image_t *backdrop_out);
 
+// The same decode, with a borrowed cover available before the backdrop is made.
+typedef void (*cover_player_ready_cb_t)(void *ctx, const cover_image_t *cover);
+bool cover_load_player_images_progressive(const char *filepath, int cover_w, int cover_h, cover_image_t *cover_out,
+										 int backdrop_w, int backdrop_h, cover_image_t *backdrop_out,
+										 bool upright, cover_player_ready_cb_t ready, void *ctx);
+
 // Makes the player's cover of `filepath` at cover_w x cover_h and keeps it in
 // the thumbnail database, as cover_load_player_images() does, so that the
 // track's cover later comes out of the cache. Does nothing when the track has no
@@ -131,6 +137,11 @@ bool cover_blur_copy(const cover_image_t *src, cover_image_t *out);
 // behind the whole screen in the arrangements whose own blurred copy only
 // covers the controls. The caller owns `out` and must cover_free() it.
 bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image_t *out);
+
+// Small blurred artwork for the sleeve while Now Playing loads the full cover.
+bool cover_blurred_preview(const cover_image_t *src, int cover_w, int cover_h, cover_image_t *out);
+bool cover_preview_reflection(const cover_image_t *src, int backdrop_w, int backdrop_h, bool upright,
+							  cover_image_t *out);
 
 // The one colour that stands for a sleeve, as 0xRRGGBB. Cover Flow throws it
 // under the record in the middle; the player's alternative layout tints the
@@ -165,8 +176,8 @@ uint32_t cover_tone_stretched(uint32_t tone);
 // A square picture of `size` made from the player's own cover of `filepath`
 // (player_w x player_h, the size the now-playing page draws it at). The player's
 // table of covers is asked first, so a record already played comes back
-// without its file being read; otherwise the cover is decoded at the player's
-// size and kept there, so the player finds it the first time the record plays.
+// without another decode; otherwise reuse the prepared album thumbnail,
+// generating only that smaller image on a cache miss.
 // What an album's page puts at its head. Runs on the loader thread.
 bool cover_load_shared(const char *filepath, int player_w, int player_h, int size, cover_image_t *out);
 
@@ -185,14 +196,6 @@ void cover_free(cover_image_t *img);
 // a dark UI darkens the picture, a light one washes it out towards white.
 // Takes effect the next time a backdrop is built.
 void cover_set_backdrop_light(bool light);
-
-// Whether the blurred backdrop is built the right way up.
-//
-// Behind the controls it is turned over: it stands below the sleeve and reads
-// as its reflection. Filling the screen with the sleeve shown on top of it, it
-// has to face the same way the sleeve does. Takes effect the next time a
-// backdrop is built; the screensaver's bottom band is never flipped either way.
-void cover_set_backdrop_upright(bool upright);
 
 // ---------------------------------------------------------------------------
 // Browser thumbnails
@@ -224,6 +227,8 @@ typedef enum {
 // With out == NULL, warm the disk cache without copying pixels on a hit.
 // With out set, the caller owns any pixels returned, even if caching failed.
 cover_thumb_result_t cover_album_thumb(const char *path, cover_image_t *out);
+// Reads only the prepared album-thumbnail row for this exact track.
+bool cover_album_thumb_cached(const char *path, cover_image_t *out);
 bool cover_cache_on_card(const char *root);
 
 // Make a square grid tile from the album thumbnail cache, on a worker.

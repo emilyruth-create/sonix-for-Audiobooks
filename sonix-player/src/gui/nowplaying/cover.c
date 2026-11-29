@@ -38,11 +38,9 @@
 #define BACKDROP_BRIGHTNESS_PCT 42
 
 static bool backdrop_light;
-static bool backdrop_upright;
 
 void cover_set_backdrop_light(bool light) { backdrop_light = light; }
 
-void cover_set_backdrop_upright(bool upright) { backdrop_upright = upright; }
 
 // ---------------------------------------------------------------------------
 // raw (decoded, RGB888) images
@@ -730,7 +728,8 @@ static bool make_scaled(const raw_image_t *src, int box_w, int box_h, cover_fit_
 // Builds the upside-down, blurred, dimmed copy that sits behind the controls.
 // The blur is a shrink, box-blur passes, then an interpolated stretch: visually
 // a soft gaussian-like smear for a few hundred kilobytes of work.
-static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool from_bottom, cover_image_t *out) {
+static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool from_bottom, bool upright,
+						  int blur_radius, cover_image_t *out) {
 	memset(out, 0, sizeof(*out));
 	if (box_w < 1 || box_h < 1)
 		return false;
@@ -755,7 +754,7 @@ static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool fro
 	// the backdrop is the whole screen with the sleeve shown over it, where the
 	// two are plainly the same picture and one of them being upside down is the
 	// only thing anybody sees.
-	bool flip = !from_bottom && !backdrop_upright;
+	bool flip = !from_bottom && !upright;
 	uint8_t *small = resample_rgb(src, &crop, small_w, small_h, flip);
 	if (!small)
 		return false;
@@ -763,7 +762,7 @@ static bool make_backdrop(const raw_image_t *src, int box_w, int box_h, bool fro
 	uint8_t *scratch = malloc((size_t)small_w * small_h * 3);
 	if (scratch) {
 		for (int i = 0; i < BACKDROP_BLUR_PASSES; i++) {
-			box_blur_pass(small, scratch, small_w, small_h, BACKDROP_BLUR_RADIUS);
+			box_blur_pass(small, scratch, small_w, small_h, blur_radius);
 		}
 		free(scratch);
 	}
@@ -1193,6 +1192,61 @@ bool cover_blur_copy(const cover_image_t *src, cover_image_t *out) {
 	return cover_blur_fill(src, (int)src->dsc.header.w, (int)src->dsc.header.h, out);
 }
 
+bool cover_blurred_preview(const cover_image_t *src, int cover_w, int cover_h, cover_image_t *out) {
+	enum { PREVIEW_EDGE = COVER_ALBUM_THUMB_SIZE, BLUR_RADIUS = 3 };
+	memset(out, 0, sizeof(*out));
+	if (cover_w <= 0 || cover_h <= 0) {
+		return false;
+	}
+	raw_image_t raw;
+	if (!raw_from_cover(src, &raw)) {
+		return false;
+	}
+
+	int edge = LV_MAX(cover_w, cover_h);
+	int w = LV_MAX(2, (int)((int64_t)cover_w * PREVIEW_EDGE / edge));
+	int h = LV_MAX(2, (int)((int64_t)cover_h * PREVIEW_EDGE / edge));
+	crop_t crop = crop_to_aspect(raw.w, raw.h, cover_w, cover_h);
+	uint8_t *pixels = resample_rgb(&raw, &crop, w, h, false);
+	raw_free(&raw);
+	if (!pixels) {
+		return false;
+	}
+	uint8_t *scratch = malloc((size_t)w * h * 3);
+	if (!scratch) {
+		free(pixels);
+		return false;
+	}
+	box_blur_pass(pixels, scratch, w, h, BLUR_RADIUS);
+	box_blur_pass(pixels, scratch, w, h, BLUR_RADIUS);
+	free(scratch);
+
+	bool ok = pack_rgb565(pixels, w, h, out);
+	free(pixels);
+	return ok;
+}
+
+bool cover_preview_reflection(const cover_image_t *src, int backdrop_w, int backdrop_h, bool upright,
+							  cover_image_t *out) {
+	enum { REFLECTION_EDGE = 160 };
+	memset(out, 0, sizeof(*out));
+	if (backdrop_w <= 0 || backdrop_h <= 0) {
+		return false;
+	}
+	raw_image_t raw;
+	if (!raw_from_cover(src, &raw)) {
+		return false;
+	}
+	int edge = LV_MAX(backdrop_w, backdrop_h);
+	int w = LV_MAX(2, (int)((int64_t)backdrop_w * REFLECTION_EDGE / edge));
+	int h = LV_MAX(2, (int)((int64_t)backdrop_h * REFLECTION_EDGE / edge));
+	// Match the full backdrop's blur after this smaller image is stretched.
+	int blur_radius = LV_MAX(1, (BACKDROP_BLUR_RADIUS * LV_MAX(w, h) + edge / 2) / edge);
+	bool ok = make_backdrop(&raw, w, h, false, upright, blur_radius, out);
+	raw_free(&raw);
+	return ok;
+}
+
 bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image_t *out) {
 	if (!out) {
 		return false;
@@ -1278,13 +1332,17 @@ typedef struct {
 	// itself, so it has to be a blurred continuation of the part it covers --
 	// a mirrored centre crop would read as a different photograph.
 	bool from_bottom;
+	bool upright;
 	bool quiet; // a background batch reports its totals
+	cover_player_ready_cb_t ready;
+	void *ready_ctx;
 } image_request_t;
 
 // Decodes once and produces every requested image from that one decode. The
 // expensive part is the JPEG, not the scaling, so a track change asking for
 // both the cover and its backdrop still only decodes once.
-static bool build_images(const uint8_t *data, size_t size, const image_request_t *reqs, int n, cover_image_t *outs) {
+static bool build_images(const uint8_t *data, size_t size, const image_request_t *reqs, int n, cover_image_t *outs,
+						 const albumart_t *source) {
 	for (int i = 0; i < n; i++) {
 		memset(&outs[i], 0, sizeof(outs[i]));
 	}
@@ -1316,12 +1374,16 @@ static bool build_images(const uint8_t *data, size_t size, const image_request_t
 	for (int i = 0; i < n; i++) {
 		bool ok;
 		if (reqs[i].backdrop) {
-			ok = make_backdrop(&raw, reqs[i].w, reqs[i].h, reqs[i].from_bottom, &outs[i]);
+			ok = make_backdrop(&raw, reqs[i].w, reqs[i].h, reqs[i].from_bottom, reqs[i].upright,
+							   BACKDROP_BLUR_RADIUS, &outs[i]);
 		} else {
 			ok = make_scaled(&raw, reqs[i].w, reqs[i].h, reqs[i].fit, &outs[i]);
 		}
 		if (i == 0) {
 			first_ok = ok;
+		}
+		if (ok && reqs[i].ready && (!source || !albumart_faulted(source))) {
+			reqs[i].ready(reqs[i].ready_ctx, &outs[i]);
 		}
 	}
 
@@ -1351,7 +1413,7 @@ static bool build_images_safely(const uint8_t *data, size_t size, const image_re
 	// baseline JPEGs go through the scaled decoder, whose memory use is set by
 	// the requested output rather than the source, so a poster-sized cover needs
 	// no refusing at all.
-	return build_images(data, size, reqs, n, outs);
+	return build_images(data, size, reqs, n, outs, NULL);
 }
 
 // ---------------------------------------------------------------------------
@@ -1420,7 +1482,7 @@ static cover_build_t build_from_sources_at(const char *path, bool is_dir, const 
 		bool ok = hook && hook->lookup(hook->ctx, &art, outs);
 		if (!ok) {
 			// A card pulled out under the decode: an image made of zeros, not kept.
-			ok = build_images_safely(art.data, art.size, reqs, n, outs) && !albumart_faulted(&art);
+			ok = build_images(art.data, art.size, reqs, n, outs, &art) && !albumart_faulted(&art);
 			if (ok && hook) {
 				hook->store(hook->ctx, outs);
 			}
@@ -1641,19 +1703,27 @@ static void cover_tone_attach(uint64_t id, cover_image_t *img);
 
 // The backdrop made from a cover already scaled and packed, for a cover that
 // came out of the cache with no source decoded.
-static bool backdrop_from_cover(const cover_image_t *cover, int box_w, int box_h, cover_image_t *out) {
+static bool backdrop_from_cover(const cover_image_t *cover, int box_w, int box_h, bool upright,
+								cover_image_t *out) {
 	raw_image_t raw;
 	if (!raw_from_cover(cover, &raw)) {
 		memset(out, 0, sizeof(*out));
 		return false;
 	}
-	bool ok = make_backdrop(&raw, box_w, box_h, false, out);
+	bool ok = make_backdrop(&raw, box_w, box_h, false, upright, BACKDROP_BLUR_RADIUS, out);
 	raw_free(&raw);
 	return ok;
 }
 
 bool cover_load_player_images(const char *filepath, int cover_w, int cover_h, cover_image_t *cover_out,
 							  int backdrop_w, int backdrop_h, cover_image_t *backdrop_out) {
+	return cover_load_player_images_progressive(filepath, cover_w, cover_h, cover_out, backdrop_w, backdrop_h,
+											  backdrop_out, false, NULL, NULL);
+}
+
+bool cover_load_player_images_progressive(const char *filepath, int cover_w, int cover_h, cover_image_t *cover_out,
+										 int backdrop_w, int backdrop_h, cover_image_t *backdrop_out,
+										 bool upright, cover_player_ready_cb_t ready, void *ctx) {
 	if (cover_out)
 		memset(cover_out, 0, sizeof(*cover_out));
 	if (backdrop_out)
@@ -1663,9 +1733,12 @@ bool cover_load_player_images(const char *filepath, int cover_w, int cover_h, co
 	int source_index = -1;
 	uint64_t id = cover_out ? player_source_id(filepath, &source_index) : 0;
 	if (id && player_cover_load(id, cover_w, cover_h, cover_out)) {
+		if (ready) {
+			ready(ctx, cover_out);
+		}
 		cover_tone_attach(id, cover_out);
 		if (backdrop_out) {
-			backdrop_from_cover(cover_out, backdrop_w, backdrop_h, backdrop_out);
+			backdrop_from_cover(cover_out, backdrop_w, backdrop_h, upright, backdrop_out);
 		}
 		return true;
 	}
@@ -1679,11 +1752,13 @@ bool cover_load_player_images(const char *filepath, int cover_w, int cover_h, co
 
 	if (cover_out) {
 		cover_index = n;
-		reqs[n++] = (image_request_t){.w = cover_w, .h = cover_h, .fit = COVER_FIT_COVER, .backdrop = false};
+		reqs[n++] = (image_request_t){.w = cover_w, .h = cover_h, .fit = COVER_FIT_COVER,
+									  .ready = ready, .ready_ctx = ctx};
 	}
 	if (backdrop_out) {
 		backdrop_index = n;
-		reqs[n++] = (image_request_t){.w = backdrop_w, .h = backdrop_h, .fit = COVER_FIT_COVER, .backdrop = true};
+		reqs[n++] = (image_request_t){.w = backdrop_w, .h = backdrop_h, .fit = COVER_FIT_COVER, .backdrop = true,
+									  .upright = upright};
 	}
 
 	int used = -1;
@@ -1741,28 +1816,27 @@ bool cover_load_shared(const char *filepath, int player_w, int player_h, int siz
 		return false;
 	}
 
-	// The player's picture of this file: from its table, or decoded at the
-	// player's size and kept there for the player too.
-	int source_index = -1;
-	uint64_t id = player_source_id(filepath, &source_index);
+	// Consult known identity only: do not read/hash embedded art on a warm
+	// album-thumbnail hit just to discover that no player cover exists yet.
+	uint64_t id = 0;
+	cover_known_id(filepath, &id);
 	cover_image_t big;
 	bool have = id && player_cover_load(id, player_w, player_h, &big);
-	bool keyed = have; // whether `id` describes the picture in `big`
 	if (!have) {
-		image_request_t req = {.w = player_w, .h = player_h, .fit = COVER_FIT_COVER, .backdrop = false};
-		int used = -1;
-		if (build_from_sources_at(filepath, false, &req, 1, &big, &used, NULL) != COVER_BUILD_OK) {
+		// Browsing should reuse the prepared album thumbnail instead of decoding
+		// a player-sized cover just to shrink it back to the header's size.
+		if (!cover_album_tile(filepath, size, out)) {
 			return false;
 		}
-		keyed = id && used == source_index;
-		if (keyed) {
-			player_cover_store(id, player_w, player_h, &big);
-		}
+		// The thumbnail may have used a fallback source, so do not cache its
+		// colour against the embedded picture identity.
+		cover_tone_attach(0, out);
+		return true;
 	}
 
 	// Its colour, from the player's picture, so the player and the album page
 	// share one row of it.
-	cover_tone_attach(keyed ? id : 0, &big);
+	cover_tone_attach(id, &big);
 
 	// Then down to the size asked for.
 	if (player_w == size && player_h == size) {
@@ -2344,6 +2418,13 @@ cover_thumb_result_t cover_album_thumb(const char *path, cover_image_t *out) {
 		return COVER_THUMB_ERROR;
 	}
 	return built == COVER_BUILD_OK ? COVER_THUMB_GENERATED : COVER_THUMB_NO_ART;
+}
+
+bool cover_album_thumb_cached(const char *path, cover_image_t *out) {
+	memset(out, 0, sizeof(*out));
+	char key[32];
+	bool has_image = false;
+	return album_thumb_key(path, key, sizeof(key)) && thumb_db_load(key, out, &has_image) && has_image;
 }
 
 bool cover_album_tile(const char *path, int size, cover_image_t *out) {
