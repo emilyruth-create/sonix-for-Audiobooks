@@ -1,20 +1,6 @@
 ## Disclaimer
 Changes in this fork were vibe coded with Codex. I've tested on my HiBy R1 but I'm not responsible if anything here breaks your device in any way.
 
-## Changes in this Fork
-- Added a Stats home tile with listening time, charts and top artists, albums and tracks by week, month, year or all time; Streaming is now under More
-- Play counts can be shown throughout library track lists, with a yellow favourites indicator
-- Larger invisible touch targets for the Now Playing progress and Control Centre brightness sliders
-- Added an audio-reactive visualiser with Ribbons and full-screen monochrome Pulse lines. Lower lines respond to bass and upper lines respond to treble.
-- Improved thumbnail loading times with some caching and pre-generation changes
-- CoverFlow artwork now loads instantly and I added fade-in-out so it looks smoother when scrolling
-- Album grid view: adds a 4 column cover art grid
-- Waveform mode now shows the audio format
-- Tapping the artist name from Now Playing jumps to their album list / discography
-- Most played lists the number of plays for each track
-- Swiping from the cover to the lyrics fades the background (reflection). The way it just popped previously was annoying
-- Added iPod mode in More, with wheel-controlled music menus and CoverFlow; tap the iPod screen to exit
-
 ## Screenshots
 
 <table>
@@ -56,6 +42,20 @@ Changes in this fork were vibe coded with Codex. I've tested on my HiBy R1 but I
     <td align="center"><strong>Pulse Lines visualiser</strong></td>
   </tr>
 </table>
+
+## Changes in this Fork
+- Added a Stats home tile with listening time, charts and top artists, albums and tracks by week, month, year or all time; Streaming is now under More
+- Play counts can be shown throughout library track lists, with a yellow favourites indicator
+- Larger invisible touch targets for the Now Playing progress and Control Centre brightness sliders
+- Added an audio-reactive visualiser with Ribbons and full-screen monochrome Pulse lines. Lower lines respond to bass and upper lines respond to treble.
+- Improved thumbnail loading times with some caching and pre-generation changes
+- CoverFlow artwork now loads instantly and I added fade-in-out so it looks smoother when scrolling
+- Album grid view: adds a 4 column cover art grid
+- Waveform mode now shows the audio format
+- Tapping the artist name from Now Playing jumps to their album list / discography
+- Most played lists the number of plays for each track
+- Swiping from the cover to the lyrics fades the background (reflection). The way it just popped previously was annoying
+- Added iPod mode in More, with wheel-controlled music menus and CoverFlow; tap the iPod screen to exit
  
  ------
  
