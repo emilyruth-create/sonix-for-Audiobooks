@@ -48,6 +48,7 @@ extern lv_font_t font_ui_24_bold;
 extern lv_font_t font_ui_26;
 extern lv_font_t font_ui_28;
 extern lv_font_t font_ui_32;
+extern lv_font_t font_ui_48;
 // The A and B letters on the Gearboy buttons, nothing else: on a 110 pixel
 // circle the regular weight is lost.
 extern lv_font_t font_ui_36_bold;
@@ -55,6 +56,11 @@ extern lv_font_t font_ui_36_bold;
 // use: one letter at a time, and it has to read from a distance.
 extern lv_font_t font_ui_64_bold;
 extern lv_font_t font_ui_72; // the screensaver's clock, nothing else is this big
+
+// Caveat is opened only when the cassette visualiser is first built.
+const lv_font_t *fonts_cassette_label(bool title);
+const lv_font_t *fonts_stopwatch_readout(void);
+const lv_font_t *fonts_soundfield(void);
 
 // Loads the faces and fills the objects above. Must run after lv_init() (it
 // uses LVGL's FreeType binding) and before the first widget is created.

@@ -303,4 +303,8 @@ extern const lv_image_dsc_t icon_simpledark_qobuz;
 extern const lv_image_dsc_t icon_simpledark_radio;
 extern const lv_image_dsc_t icon_simpledark_podcasts;
 
+extern const lv_image_dsc_t icon_menu_ipod;
+extern const lv_image_dsc_t icon_menu_coverflow;
+extern const lv_image_dsc_t icon_menu_stopwatch;
+
 #endif // ICONS_H

@@ -908,6 +908,7 @@ static bool cover_request_outstanding;
 // track can be asked "the same picture?" before anything is thrown away. 0 when
 // it is not known -- the answer has not come back yet, or there is no artwork.
 static uint64_t cover_shown_id;
+static unsigned cover_revision;
 
 // The id of the picture now being decoded, when it was already known before the
 // decode was asked for. Saves hashing the same file twice.
@@ -3490,6 +3491,7 @@ static void reload_cover(const char *filepath) {
 		lv_image_set_src(studio_bg, NULL); // Studio's points at the backdrop freed below
 	}
 	cover_free(&current_cover);
+	cover_revision++;
 	cover_free(&current_backdrop);
 	cover_request_outstanding = filepath && filepath[0];
 	bar_over_player_update();
@@ -3648,6 +3650,7 @@ static void apply_cover_result(void) {
 		}
 
 		current_cover = new_cover;
+		cover_revision++;
 		current_cover.dsc.data = current_cover.pixels; // struct moved, buffer didn't
 
 		lv_image_set_src(cover_img, &current_cover.dsc);
@@ -3733,6 +3736,12 @@ static void cover_poll_start(void) {
 // has no cover or its decode is still in flight -- never a stale pointer:
 // refresh_cover() zeroes both before the buffers are freed.
 const lv_image_dsc_t *player_cover_image(void) { return current_cover.pixels ? &current_cover.dsc : NULL; }
+
+unsigned player_cover_revision(void) { return cover_revision; }
+
+bool player_cassette_label(int w, int h, bool blur, cover_image_t *out) {
+	return cover_cassette_label(&current_cover, w, h, blur, out);
+}
 
 const lv_image_dsc_t *player_backdrop_image(void) {
 	return current_backdrop.pixels ? &current_backdrop.dsc : NULL;

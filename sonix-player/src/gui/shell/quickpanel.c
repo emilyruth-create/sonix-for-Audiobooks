@@ -98,6 +98,7 @@ static lv_obj_t *sleep_audiobook_btn;
 static lv_obj_t *sleep_podcast_btn;
 static lv_obj_t *wifi_transfer_btn;
 static lv_obj_t *gapless_btn;
+static lv_obj_t *soundfield_btn;
 
 // ---------------------------------------------------------------------------
 // Which buttons the panel carries, and where
@@ -132,6 +133,7 @@ static const char *const button_key[QP_BTN_COUNT] = {
 	[QP_BTN_SLEEP_PODCAST] = "sleep_podcast",
 	[QP_BTN_WIFI_TRANSFER] = "wifi_transfer",
 	[QP_BTN_GAPLESS] = "gapless",
+	[QP_BTN_SOUNDFIELD] = "soundfield",
 };
 
 static const char *const button_tag[QP_BTN_COUNT] = {
@@ -151,6 +153,7 @@ static const char *const button_tag[QP_BTN_COUNT] = {
 	[QP_BTN_SLEEP_PODCAST] = "quickpanel_sleep_podcast",
 	[QP_BTN_WIFI_TRANSFER] = "wifitransfer_title",
 	[QP_BTN_GAPLESS] = "musicsettings_gapless_playback",
+	[QP_BTN_SOUNDFIELD] = "musicsettings_soundfield",
 };
 
 static uint8_t slots[QP_SLOT_COUNT];  // the grid, QP_BTN_NONE where it is empty
@@ -602,6 +605,7 @@ static void expand_handle_clicked_cb(lv_event_t *e) {
 // Everything the sheet has to freshen before it becomes visible, whether it is
 // being animated in or dragged in a pixel at a time.
 static void panel_prepare(void) {
+	long_press_consumed = false;
 	long max = power_get_max_brightness();
 	if (max <= 0) {
 		max = 100;
@@ -956,7 +960,7 @@ static void star_cb(lv_event_t *e) {
 // What an empty place in the grid is written as.
 #define QP_SLOT_EMPTY_KEY "-"
 
-// A list is written as two keys of at most eight names each -- `order` and
+// A list is written as two keys, split after eight names -- `order` and
 // `order_more`, `hidden` and `hidden_more` -- because a setting holds 127
 // characters and sixteen names do not fit in them. Eight of the longest do,
 // with room to spare.
@@ -1051,11 +1055,12 @@ static void order_load(void) {
 		}
 		// Crossfade, which the migration below is taking out on purpose, and the
 		// buttons that arrive into a panel already holding eight: DLNA, the three
-		// sleep timers, Wi-Fi transfer and gapless. Appending them would change a
+		// sleep timers, Wi-Fi transfer, gapless and Soundfield. Appending them would change a
 		// panel nobody asked to change, so they wait among the unused ones, where
 		// the settings page shows them.
 		bool waits = i == QP_BTN_DLNA || i == QP_BTN_SLEEP_MUSIC || i == QP_BTN_SLEEP_AUDIOBOOK ||
-					 i == QP_BTN_SLEEP_PODCAST || i == QP_BTN_WIFI_TRANSFER || i == QP_BTN_GAPLESS;
+					 i == QP_BTN_SLEEP_PODCAST || i == QP_BTN_WIFI_TRANSFER || i == QP_BTN_GAPLESS ||
+					 i == QP_BTN_SOUNDFIELD;
 		if ((saved_version < 2 && i == QP_BTN_FADE) || waits) {
 			hidden[hidden_n++] = (uint8_t)i;
 		} else {
@@ -1174,6 +1179,8 @@ static lv_obj_t *button_widget(quickpanel_button_t which) {
 		return wifi_transfer_btn;
 	case QP_BTN_GAPLESS:
 		return gapless_btn;
+	case QP_BTN_SOUNDFIELD:
+		return soundfield_btn;
 	default:
 		return NULL;
 	}
@@ -1388,6 +1395,8 @@ const lv_image_dsc_t *quickpanel_button_icon(quickpanel_button_t button) {
 		return &icon_wifi_transfer_quick;
 	case QP_BTN_GAPLESS:
 		return &icon_gapless_on_quick;
+	case QP_BTN_SOUNDFIELD:
+		return NULL;
 	default:
 		return &icon_wifi;
 	}
@@ -1423,11 +1432,13 @@ static lv_obj_t *make_circle_button(lv_obj_t *parent, const lv_image_dsc_t *glyp
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
 
-	lv_obj_t *icon = lv_image_create(btn);
-	lv_image_set_src(icon, glyph);
-	lv_obj_add_style(icon, &theme_style_icon, 0);
-	lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
-	lv_obj_center(icon);
+	if (glyph) {
+		lv_obj_t *icon = lv_image_create(btn);
+		lv_image_set_src(icon, glyph);
+		lv_obj_add_style(icon, &theme_style_icon, 0);
+		lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
+		lv_obj_center(icon);
+	}
 
 	return btn;
 }
@@ -1440,17 +1451,20 @@ static void circle_button_set_on(lv_obj_t *btn, bool on) {
 	}
 	lv_obj_t *icon = lv_obj_get_child(btn, 0);
 
+	bool text = icon && lv_obj_check_type(icon, &lv_label_class);
 	if (on) {
 		lv_obj_set_style_bg_color(btn, theme()->accent, 0);
 		lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-		if (icon) {
+		if (text) {
+			lv_obj_set_style_text_color(icon, lv_color_white(), 0);
+		} else if (icon) {
 			lv_obj_set_style_image_recolor(icon, lv_color_white(), 0);
 		}
 	} else {
 		lv_obj_remove_local_style_prop(btn, LV_STYLE_BG_COLOR, 0);
 		lv_obj_remove_local_style_prop(btn, LV_STYLE_BG_OPA, 0);
 		if (icon) {
-			lv_obj_remove_local_style_prop(icon, LV_STYLE_IMAGE_RECOLOR, 0);
+			lv_obj_remove_local_style_prop(icon, text ? LV_STYLE_TEXT_COLOR : LV_STYLE_IMAGE_RECOLOR, 0);
 		}
 	}
 }
@@ -1464,6 +1478,7 @@ static bool sleep_timer_armed(sleeptimer_kind_t kind);
 static void refresh_audio_buttons(void) {
 	circle_button_set_on(eq_btn, eq_get_enabled());
 	circle_button_set_on(mseb_btn, mseb_get_enabled());
+	circle_button_set_on(soundfield_btn, soundfield_get_enabled());
 	circle_button_set_on(wifi_btn, wifi_get_enabled());
 	circle_button_set_on(bt_btn, bluetooth_get_enabled());
 	circle_button_set_on(fade_btn, musicsettings_fade_enabled());
@@ -1479,7 +1494,7 @@ static void refresh_audio_buttons(void) {
 	// Bit-perfect holds the effects off (musicsettings.c): their buttons are
 	// greyed out and take no touch, the press that opens their page included.
 	bool pure = audio_get_bit_perfect();
-	lv_obj_t *effects[] = {eq_btn, mseb_btn, peq_btn, fade_btn};
+	lv_obj_t *effects[] = {eq_btn, mseb_btn, peq_btn, fade_btn, soundfield_btn};
 	for (size_t i = 0; i < sizeof(effects) / sizeof(effects[0]); i++) {
 		if (effects[i]) {
 			lv_obj_set_state(effects[i], LV_STATE_DISABLED, pure);
@@ -1663,6 +1678,19 @@ static void mseb_clicked_cb(lv_event_t *e) {
 		return;
 	}
 	musicsettings_set_mseb_enabled(!mseb_get_enabled());
+	toggled();
+}
+
+static void soundfield_clicked_cb(lv_event_t *e) {
+	(void)e;
+	if (long_press_consumed) {
+		long_press_consumed = false;
+		return;
+	}
+	if (held_by_bit_perfect()) {
+		return;
+	}
+	soundfield_set_enabled(!soundfield_get_enabled());
 	toggled();
 }
 
@@ -2074,6 +2102,17 @@ void quickpanel_init(gui_config_t *cfg) {
 	mseb_btn = make_circle_button(row, &icon_mseb);
 	lv_obj_add_event_cb(mseb_btn, mseb_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(mseb_btn, open_page_cb, LV_EVENT_LONG_PRESSED, musicsettings_mseb_screen());
+
+	soundfield_btn = make_circle_button(row, NULL);
+	lv_obj_t *soundfield_label = lv_label_create(soundfield_btn);
+	lv_label_set_text(soundfield_label, "SOUND\nFIELD");
+	lv_obj_add_style(soundfield_label, &theme_style_text, 0);
+	lv_obj_set_style_text_font(soundfield_label, fonts_soundfield(), 0);
+	lv_obj_set_style_text_align(soundfield_label, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_style_text_line_space(soundfield_label, -2, 0);
+	lv_obj_center(soundfield_label);
+	lv_obj_add_event_cb(soundfield_btn, soundfield_clicked_cb, LV_EVENT_CLICKED, NULL);
+	lv_obj_add_event_cb(soundfield_btn, open_page_cb, LV_EVENT_LONG_PRESSED, musicsettings_soundfield_screen());
 
 	eq_btn = make_circle_button(row, &icon_equalizer);
 	lv_obj_add_event_cb(eq_btn, eq_clicked_cb, LV_EVENT_CLICKED, NULL);

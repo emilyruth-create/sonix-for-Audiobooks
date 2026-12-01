@@ -2,9 +2,6 @@
 
 #include "lvgl/lvgl.h"
 
-#include <stdio.h>
-#include <string.h>
-
 #include "src/gui/library/browser.h"
 #include "src/gui/library/libraryscan.h"
 #include "src/gui/nowplaying/coverflow.h"
@@ -18,7 +15,6 @@
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
-#include "src/system/core/config.h"
 #include "src/system/core/lang.h"
 #include "src/system/library/library.h"
 
@@ -46,211 +42,35 @@ static void open_playlists(void) { playlistpage_open(); }
 static lv_obj_t *tile_grid;
 static gui_config_t *grid_cfg;
 
-// ---------------------------------------------------------------------------
-// Which tiles, in which order
-//
-// Every tile is in use to begin with, in the order of TILES. The user can put
-// them in another order and leave some out (Music settings > Library >
-// Rearrange main page); at least one always stays. Both lists are
-// kept in the config by the tiles' names, so a tile added by a later build is
-// simply one the saved lists do not mention, and joins the end of the tiles in
-// use.
-// ---------------------------------------------------------------------------
-
-static const struct {
-	const char *id; // its name in the config, never translated
-	grid_entry_t entry;
-} TILES[MUSIC_TILE_COUNT] = {
-	[MUSIC_TILE_ALL] = {"all", {"music_all_tracks", &icon_menu_all, NULL, open_all_tracks}},
-	[MUSIC_TILE_ALBUMS] = {"albums", {"albums", &icon_menu_album, NULL, open_albums}},
-	[MUSIC_TILE_ARTISTS] = {"artists", {"artists", &icon_menu_artist, NULL, open_artists}},
-	[MUSIC_TILE_ALBUM_ARTISTS] = {"album_artists",
-								  {"music_album_artists", &icon_menu_album_artist, NULL, open_album_artists}},
-	[MUSIC_TILE_GENRES] = {"genres", {"music_genres", &icon_menu_genre, NULL, open_genres}},
-	[MUSIC_TILE_YEARS] = {"years", {"music_year", &icon_menu_year, NULL, open_years}},
-	[MUSIC_TILE_FAVOURITES] = {"favourites", {"favourites", &icon_menu_favourites, NULL, open_favourites}},
-	[MUSIC_TILE_MOST_PLAYED] = {"most_played",
-								{"music_most_played", &icon_menu_most_played, NULL, open_most_played}},
-	[MUSIC_TILE_PLAYLISTS] = {"playlists", {"playlists", &icon_menu_playlist, NULL, open_playlists}},
-	[MUSIC_TILE_BROWSE] = {"browse", {"music_browse", &icon_menu_explorer, NULL, open_browse}},
+static const tile_choice_t TILES[] = {
+	{"all", {"music_all_tracks", &icon_menu_all, NULL, open_all_tracks}},
+	{"albums", {"albums", &icon_menu_album, NULL, open_albums}},
+	{"artists", {"artists", &icon_menu_artist, NULL, open_artists}},
+	{"album_artists", {"music_album_artists", &icon_menu_album_artist, NULL, open_album_artists}},
+	{"genres", {"music_genres", &icon_menu_genre, NULL, open_genres}},
+	{"years", {"music_year", &icon_menu_year, NULL, open_years}},
+	{"favourites", {"favourites", &icon_menu_favourites, NULL, open_favourites}},
+	{"most_played", {"music_most_played", &icon_menu_most_played, NULL, open_most_played}},
+	{"playlists", {"playlists", &icon_menu_playlist, NULL, open_playlists}},
+	{"browse", {"music_browse", &icon_menu_explorer, NULL, open_browse}},
+	{"coverflow", {"cover_flow", &icon_menu_coverflow, NULL, coverflow_open}, true},
 };
 
-static music_tile_t in_use[MUSIC_TILE_COUNT];
-static int in_use_n;
-static music_tile_t hidden[MUSIC_TILE_COUNT];
-static int hidden_n;
-static bool order_loaded;
+static void music_rebuild_tiles(void);
 
-static int tile_by_id(const char *id, size_t len) {
-	for (int i = 0; i < MUSIC_TILE_COUNT; i++) {
-		if (strlen(TILES[i].id) == len && strncmp(TILES[i].id, id, len) == 0) {
-			return i;
-		}
+tile_order_t music_tile_order = {
+	.section = "music", .choices = TILES, .count = sizeof(TILES) / sizeof(TILES[0]),
+	.changed = music_rebuild_tiles,
+};
+
+static void music_rebuild_tiles(void) {
+	if (!tile_grid || !grid_cfg) return;
+	int count = tile_order_count(&music_tile_order, TILE_VISIBLE);
+	grid_entry_t entries[TILE_ORDER_MAX];
+	for (int i = 0; i < count; i++) {
+		entries[i] = TILES[tile_order_at(&music_tile_order, TILE_VISIBLE, i)].entry;
 	}
-	return -1;
-}
-
-static bool listed(const music_tile_t *list, int n, music_tile_t tile) {
-	for (int i = 0; i < n; i++) {
-		if (list[i] == tile) {
-			return true;
-		}
-	}
-	return false;
-}
-
-// Reads one saved list ("albums,artists,...") into `list`, skipping names this
-// build does not know and any tile already placed in either list.
-static int parse_list(const char *text, music_tile_t *list) {
-	int n = 0;
-	const char *at = text ? text : "";
-	while (*at) {
-		const char *end = strchr(at, ',');
-		size_t len = end ? (size_t)(end - at) : strlen(at);
-		int tile = tile_by_id(at, len);
-		if (tile >= 0 && !listed(in_use, in_use_n, (music_tile_t)tile) && !listed(hidden, hidden_n, (music_tile_t)tile) &&
-			!listed(list, n, (music_tile_t)tile)) {
-			list[n++] = (music_tile_t)tile;
-		}
-		if (!end) {
-			break;
-		}
-		at = end + 1;
-	}
-	return n;
-}
-
-static void order_load(void) {
-	if (order_loaded) {
-		return;
-	}
-	order_loaded = true;
-	in_use_n = 0;
-	hidden_n = 0;
-	in_use_n = parse_list(config_get("music", "tiles", ""), in_use);
-	hidden_n = parse_list(config_get("music", "tiles_hidden", ""), hidden);
-	// Whatever neither list names is in use, at the end, in the usual order.
-	for (int i = 0; i < MUSIC_TILE_COUNT; i++) {
-		if (!listed(in_use, in_use_n, (music_tile_t)i) && !listed(hidden, hidden_n, (music_tile_t)i)) {
-			in_use[in_use_n++] = (music_tile_t)i;
-		}
-	}
-	if (in_use_n == 0 && hidden_n > 0) {
-		in_use[in_use_n++] = hidden[--hidden_n]; // never an empty page
-	}
-}
-
-static void save_list(const char *key, const music_tile_t *list, int n) {
-	char text[160] = "";
-	size_t used = 0;
-	for (int i = 0; i < n; i++) {
-		int wrote = snprintf(text + used, sizeof(text) - used, "%s%s", i ? "," : "", TILES[list[i]].id);
-		if (wrote < 0 || (size_t)wrote >= sizeof(text) - used) {
-			break;
-		}
-		used += (size_t)wrote;
-	}
-	config_set("music", key, text);
-}
-
-// The page's tiles, rebuilt from the lists, and the lists written down.
-static void order_changed(void) {
-	save_list("tiles", in_use, in_use_n);
-	save_list("tiles_hidden", hidden, hidden_n);
-	config_save();
-	music_rebuild_tiles();
-}
-
-static void list_remove(music_tile_t *list, int *n, music_tile_t tile) {
-	for (int i = 0; i < *n; i++) {
-		if (list[i] == tile) {
-			memmove(&list[i], &list[i + 1], (size_t)(*n - i - 1) * sizeof(*list));
-			(*n)--;
-			return;
-		}
-	}
-}
-
-static void list_insert(music_tile_t *list, int *n, music_tile_t tile, int position) {
-	if (position < 0) {
-		position = 0;
-	}
-	if (position > *n) {
-		position = *n;
-	}
-	memmove(&list[position + 1], &list[position], (size_t)(*n - position) * sizeof(*list));
-	list[position] = tile;
-	(*n)++;
-}
-
-int music_tiles_in_use_count(void) {
-	order_load();
-	return in_use_n;
-}
-
-music_tile_t music_tiles_in_use_at(int position) {
-	order_load();
-	return position >= 0 && position < in_use_n ? in_use[position] : MUSIC_TILE_ALL;
-}
-
-int music_tiles_hidden_count(void) {
-	order_load();
-	return hidden_n;
-}
-
-music_tile_t music_tiles_hidden_at(int position) {
-	order_load();
-	return position >= 0 && position < hidden_n ? hidden[position] : MUSIC_TILE_ALL;
-}
-
-void music_tiles_move_in_use(music_tile_t tile, int position) {
-	order_load();
-	if (tile < 0 || tile >= MUSIC_TILE_COUNT) {
-		return;
-	}
-	list_remove(in_use, &in_use_n, tile);
-	list_remove(hidden, &hidden_n, tile);
-	list_insert(in_use, &in_use_n, tile, position);
-	order_changed();
-}
-
-bool music_tiles_move_hidden(music_tile_t tile, int position) {
-	order_load();
-	if (tile < 0 || tile >= MUSIC_TILE_COUNT) {
-		return false;
-	}
-	// The last tile in use stays: a Music page with nothing on it has no way
-	// into the library at all.
-	if (listed(in_use, in_use_n, tile) && in_use_n <= 1) {
-		return false;
-	}
-	list_remove(in_use, &in_use_n, tile);
-	list_remove(hidden, &hidden_n, tile);
-	list_insert(hidden, &hidden_n, tile, position);
-	order_changed();
-	return true;
-}
-
-const char *music_tile_tag(music_tile_t tile) {
-	return tile >= 0 && tile < MUSIC_TILE_COUNT ? TILES[tile].entry.label : "";
-}
-
-const lv_image_dsc_t *music_tile_icon(music_tile_t tile) {
-	return tile >= 0 && tile < MUSIC_TILE_COUNT ? TILES[tile].entry.icon : NULL;
-}
-
-void music_rebuild_tiles(void) {
-	if (!tile_grid || !grid_cfg) {
-		return;
-	}
-	order_load();
-	grid_entry_t entries[MUSIC_TILE_COUNT];
-	for (int i = 0; i < in_use_n; i++) {
-		entries[i] = TILES[in_use[i]].entry;
-	}
-	// Tiles at the size of the other sections' six: past the third row the
-	// page scrolls.
-	gridpage_set_entries(tile_grid, grid_cfg, entries, in_use_n, 2, 3, true);
+	gridpage_set_entries(tile_grid, grid_cfg, entries, count, 2, 3, true);
 	lv_obj_scroll_to_y(tile_grid, 0, LV_ANIM_OFF);
 }
 

@@ -17,5 +17,7 @@ bool corners_enabled(void);
 void corners_set_enabled(bool enabled);
 // Temporarily hide the masks for a screen that uses the full panel.
 void corners_set_suppressed(bool suppressed);
+// Apply the exception only while this particular screen is active.
+void corners_suppress_on_screen(lv_obj_t *screen, bool suppressed);
 
 #endif

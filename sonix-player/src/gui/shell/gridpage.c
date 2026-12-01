@@ -4,7 +4,6 @@
 #include <string.h>
 
 #include "lvgl/lvgl.h"
-#include "lvgl/src/misc/lv_text_private.h"
 
 #include "src/gui/library/stats_icon.h"
 #include "src/gui/nowplaying/coverflow.h"
@@ -22,7 +21,6 @@
 #define SIMPLE_DARK_TILE_RADIUS 24
 #define SIMPLE_DARK_SUBMENU_ICON_HEIGHT 86
 #define TILE_PADDING 8
-#define SIMPLE_DARK_SUBMENU_DROP 3
 
 static void unavailable_cb(lv_event_t *e) {
 	if (player_sheet_drag_active() || switcher_back_drag_active() || coverflow_drag_active()) {
@@ -106,89 +104,63 @@ typedef struct gridpage_layout {
 static gridpage_layout_t *grid_pages;
 static bool grids_are_simple;
 
-static void tile_refresh_icon(lv_obj_t *image, bool simple) {
-	const lv_image_dsc_t *art = lv_obj_get_user_data(image);
+const lv_image_dsc_t *gridpage_tile_icon(const lv_image_dsc_t *art, bool simple) {
 	if (simple) {
 		for (size_t i = 0; i < sizeof(simple_icons) / sizeof(simple_icons[0]); i++) {
 			if (simple_icons[i].original == art) {
-				art = simple_icons[i].simple;
+				return simple_icons[i].simple;
+			}
+		}
+	}
+	return art;
+}
+
+static void tile_refresh_icon(lv_obj_t *image, bool simple) {
+	lv_image_set_src(image, gridpage_tile_icon(lv_obj_get_user_data(image), simple));
+}
+
+int gridpage_card_radius(void) {
+	return theme_get_mode() == THEME_MODE_SIMPLE_DARK ? SIMPLE_DARK_TILE_RADIUS : TILE_RADIUS;
+}
+
+static int icon_center_y(const lv_image_dsc_t *art) {
+	if (art->header.cf != LV_COLOR_FORMAT_ARGB8888) return art->header.h / 2;
+	int top = art->header.h, bottom = -1;
+	for (uint32_t y = 0; y < art->header.h; y++) {
+		const uint8_t *row = art->data + y * art->header.stride;
+		for (uint32_t x = 0; x < art->header.w; x++) {
+			if (row[4 * x + 3] >= LV_OPA_50) {
+				top = LV_MIN(top, (int)y);
+				bottom = (int)y;
 				break;
 			}
 		}
 	}
-	lv_image_set_src(image, art);
+	return bottom < 0 ? (int)art->header.h / 2 : (top + bottom) / 2;
 }
 
-static int icon_visible_top(const lv_obj_t *image, const lv_image_dsc_t *art) {
-	int inset = (lv_obj_get_height(image) - (int)art->header.h) / 2;
-	for (uint32_t y = 0; y < art->header.h; y++) {
-		const uint8_t *row = art->data + (size_t)y * art->header.stride;
-		for (uint32_t x = 0; x < art->header.w; x++) {
-			if (row[x * 4 + 3] >= LV_OPA_50) {
-				return LV_MAX(0, inset + (int)y);
-			}
-		}
-	}
-	return 0;
-}
-
-// Match the label renderer's wrapping and baseline. The last visible glyph
-// can end above or below the baseline, depending on the localized caption.
-static int caption_visible_bottom(lv_obj_t *label) {
-	const lv_font_t *font = lv_obj_get_style_text_font(label, 0);
-	const char *text = lv_label_get_text(label);
-	uint32_t remaining = (uint32_t)strlen(text);
-	lv_text_attributes_t attrs = {
-		.letter_space = lv_obj_get_style_text_letter_space(label, 0),
-		.max_width = lv_obj_get_content_width(label),
-	};
-	int line_step = font->line_height + lv_obj_get_style_text_line_space(label, 0);
-	int baseline = font->line_height - font->base_line;
-	int bottom = 0;
-	while (remaining && attrs.max_width > 0) {
-		uint32_t end = lv_text_get_next_line(text, remaining, font, NULL, &attrs);
-		if (!end) {
-			break;
-		}
-		for (uint32_t i = 0; i < end;) {
-			uint32_t letter = lv_text_encoded_next(text, &i);
-			lv_font_glyph_dsc_t glyph;
-			if (lv_font_get_glyph_dsc(font, &glyph, letter, 0) && glyph.box_h && glyph.box_w) {
-				bottom = LV_MAX(bottom, baseline - glyph.ofs_y);
-			}
-		}
-		text += end;
-		remaining -= end;
-		baseline += line_step;
-	}
-	return bottom;
-}
-
-static void balance_tile_content(lv_event_t *e) {
-	lv_obj_t *tile = lv_event_get_target(e);
+// Anchor the first caption line and the visible centre of each glyph to
+// shared coordinates. Transparent margins and wrapped labels cannot move
+// the other tiles' alignment.
+static void layout_tile_content(lv_obj_t *tile) {
 	lv_obj_t *image = lv_obj_get_child(tile, TILE_ICON_CHILD);
 	lv_obj_t *label = lv_obj_get_child(tile, TILE_LABEL_CHILD);
-	if (!image || !label || lv_obj_get_style_height(image, 0) != SIMPLE_DARK_SUBMENU_ICON_HEIGHT) {
-		return;
-	}
 	const lv_image_dsc_t *art = lv_image_get_src(image);
-	if (!art || art->header.cf != LV_COLOR_FORMAT_ARGB8888) {
-		return;
-	}
-	int ink_bottom = caption_visible_bottom(label);
-	if (!ink_bottom) {
-		return;
-	}
-	int top_blank = icon_visible_top(image, art);
-	int bottom_blank = LV_MAX(0, lv_obj_get_height(label) - ink_bottom);
-	int top = TILE_PADDING + LV_MAX(0, bottom_blank - top_blank) + SIMPLE_DARK_SUBMENU_DROP;
-	int bottom = TILE_PADDING + LV_MAX(0, top_blank - bottom_blank) - SIMPLE_DARK_SUBMENU_DROP;
-	if (lv_obj_get_style_pad_top(tile, 0) != top) {
-		lv_obj_set_style_pad_top(tile, top, 0);
-	}
-	if (lv_obj_get_style_pad_bottom(tile, 0) != bottom) {
-		lv_obj_set_style_pad_bottom(tile, bottom, 0);
-	}
+	if (!art) return;
+	gridpage_layout_t *layout = lv_obj_get_user_data(lv_obj_get_parent(tile));
+	bool submenu = layout->top > layout->cfg->top_bar_height;
+	bool compact = submenu && grids_are_simple;
+	int artwork_height = compact ? SIMPLE_DARK_SUBMENU_ICON_HEIGHT : submenu ? 112 : 128;
+	int text_height = lv_font_get_line_height(lv_obj_get_style_text_font(label, 0));
+	// Inactive screens defer layout. Read the assigned height so tiles are
+	// positioned correctly even before LVGL has set their coordinates.
+	int content_height = lv_obj_get_style_height(tile, 0) -
+						 lv_obj_get_style_space_top(tile, 0) - lv_obj_get_style_space_bottom(tile, 0);
+	int caption_y = LV_MIN((content_height + artwork_height - text_height) / 2 + 4,
+						   content_height - 2 * text_height);
+	int art_y = caption_y - 8 - artwork_height / 2;
+	lv_obj_align(label, LV_ALIGN_TOP_MID, 0, caption_y);
+	lv_obj_align(image, LV_ALIGN_TOP_MID, 0, art_y - icon_center_y(art));
 }
 
 void gridpage_set_tile(lv_obj_t *grid, int index, const lv_image_dsc_t *icon, const char *label) {
@@ -207,6 +179,7 @@ void gridpage_set_tile(lv_obj_t *grid, int index, const lv_image_dsc_t *icon, co
 	if (label) {
 		lv_label_set_text(lv_obj_get_child(tile, TILE_LABEL_CHILD), tr(label));
 	}
+	layout_tile_content(tile);
 }
 
 static void add_tile(lv_obj_t *grid, const grid_entry_t *entry) {
@@ -220,9 +193,6 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry) {
 	// page has to be draggable, not just the gaps between the tiles.
 	lv_obj_set_event_bubble(tile, true);
 
-	lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_gap(tile, 8, 0);
 	lv_obj_set_scrollable(tile, false);
 
 	// The tile artwork keeps its own colours, so unlike the interface glyphs it
@@ -239,7 +209,6 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry) {
 	lv_obj_set_style_text_font(label, &font_ui_24_bold, 0);
 	lv_obj_set_width(label, lv_pct(100));
 	lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-	lv_obj_add_event_cb(tile, balance_tile_content, LV_EVENT_LAYOUT_CHANGED, NULL);
 
 	if (entry->target) {
 		lv_obj_add_event_cb(tile, switch_screen_cb, LV_EVENT_CLICKED, *entry->target);
@@ -267,7 +236,6 @@ static void gridpage_refresh_layout(const gridpage_layout_t *layout, bool simple
 	int height = layout->cfg->screen_height - layout->top;
 	int width = layout->cfg->screen_width - 2 * padding - (columns - 1) * gap;
 	int usable_height = height - 2 * padding - (rows - 1) * gap;
-	bool compact_caption = simple && layout->top > layout->cfg->top_bar_height;
 	lv_obj_set_height(grid, height);
 	lv_obj_set_y(grid, layout->top);
 	lv_obj_set_style_pad_all(grid, padding, 0);
@@ -278,15 +246,12 @@ static void gridpage_refresh_layout(const gridpage_layout_t *layout, bool simple
 		lv_obj_t *tile = lv_obj_get_child(grid, i);
 		lv_obj_set_size(tile, track_extent(width, columns, i % columns, simple),
 							   track_extent(usable_height, rows, (i / columns) % rows, simple));
-		lv_obj_set_style_radius(tile, simple ? SIMPLE_DARK_TILE_RADIUS : TILE_RADIUS, 0);
+		lv_obj_set_style_radius(tile, gridpage_card_radius(), 0);
 		lv_obj_t *image = lv_obj_get_child(tile, TILE_ICON_CHILD);
 		tile_refresh_icon(image, simple);
-		// The artwork still draws at its original size. Trim the transparent
-		// vertical margins so the caption can sit closer to the glyph.
-		lv_obj_set_height(image, compact_caption ? SIMPLE_DARK_SUBMENU_ICON_HEIGHT : LV_SIZE_CONTENT);
-		if (!compact_caption) {
-			lv_obj_set_style_pad_ver(tile, TILE_PADDING, 0);
-		}
+		lv_obj_t *label = lv_obj_get_child(tile, TILE_LABEL_CHILD);
+		lv_obj_set_height(label, 2 * lv_font_get_line_height(lv_obj_get_style_text_font(label, 0)));
+		layout_tile_content(tile);
 	}
 }
 

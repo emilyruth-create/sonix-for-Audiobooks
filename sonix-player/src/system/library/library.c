@@ -1361,6 +1361,130 @@ static void album_keys_fill(void) {
 // up by library_history_add(). -1 until it has been read.
 static long long history_newest = -1;
 
+// Persist the totals beside the source rows so scans and playback update them
+// in the same transaction. A savepoint makes the one-time backfill atomic.
+#define TOTAL_TRIGGER(name, action, table, body) \
+	"CREATE TRIGGER " name " AFTER " action " ON " table " BEGIN " body "; END"
+#define DAY_ADD(row, sign) \
+	"INSERT INTO LISTENING_TOTALS VALUES(" row ".day," sign "COALESCE(" row ".seconds,0)," \
+	sign "COALESCE(" row ".plays,0)) ON CONFLICT(day) DO UPDATE SET " \
+	"seconds=seconds+excluded.seconds,plays=plays+excluded.plays"
+#define ALL_SECONDS(delta) "UPDATE LISTENING_TOTALS SET seconds=seconds" delta " WHERE day='*'"
+#define ALL_PLAYS(delta) "UPDATE LISTENING_TOTALS SET plays=plays" delta " WHERE day='*'"
+
+static const struct {
+	library_list_t kind;
+	const char *table;
+	const char *column;
+} count_sources[] = {
+	{LIBRARY_LIST_TRACKS, "MEDIA_TABLE", NULL},
+	{LIBRARY_LIST_ALBUMS, "ALBUM_GROUP_TABLE", "album"},
+	{LIBRARY_LIST_ARTISTS, "ARTIST_TABLE", "artist"},
+	{LIBRARY_LIST_ALBUM_ARTISTS, "ALBUM_ARTIST_TABLE", "album_artist"},
+	{LIBRARY_LIST_GENRES, "GENRE_TABLE", "genre"},
+	{LIBRARY_LIST_FAVOURITES, "FAVOURITES", NULL},
+};
+
+static bool count_source_install(size_t i) {
+	int kind = count_sources[i].kind;
+	const char *table = count_sources[i].table;
+	const char *column = count_sources[i].column;
+	char sql[768], predicate[80] = "", add[80] = "1", remove[80] = "1";
+	if (column) {
+		snprintf(predicate, sizeof(predicate), " WHERE %s<>''", column);
+		snprintf(add, sizeof(add), "COALESCE(NEW.%s<>'',0)", column);
+		snprintf(remove, sizeof(remove), "COALESCE(OLD.%s<>'',0)", column);
+	}
+	snprintf(sql, sizeof(sql), "INSERT INTO BROWSE_TOTALS SELECT %d,COUNT(*) FROM %s%s", kind, table, predicate);
+	if (!exec(sql)) {
+		return false;
+	}
+	snprintf(sql, sizeof(sql), "CREATE TRIGGER browse_total_%d_add AFTER INSERT ON %s"
+			 " BEGIN UPDATE BROWSE_TOTALS SET total=total+%s WHERE kind=%d; END", kind, table, add, kind);
+	if (!exec(sql)) {
+		return false;
+	}
+	snprintf(sql, sizeof(sql), "CREATE TRIGGER browse_total_%d_remove AFTER DELETE ON %s"
+			 " BEGIN UPDATE BROWSE_TOTALS SET total=total-%s WHERE kind=%d; END", kind, table, remove, kind);
+	if (!exec(sql)) {
+		return false;
+	}
+	if (!column) {
+		return true;
+	}
+	snprintf(sql, sizeof(sql), "CREATE TRIGGER browse_total_%d_update AFTER UPDATE OF %s ON %s"
+			 " WHEN %s<>%s BEGIN UPDATE BROWSE_TOTALS SET total=total+%s-%s WHERE kind=%d; END",
+			 kind, column, table, add, remove, add, remove, kind);
+	return exec(sql);
+}
+
+static bool totals_install(void) {
+	// REPLACE fires the delete trigger only with recursive triggers enabled.
+	if (!exec("PRAGMA recursive_triggers=ON")) {
+		return false;
+	}
+	if (count_rows("SELECT 1 FROM sqlite_master WHERE name='LISTENING_TOTALS'") == 1) {
+		return true;
+	}
+	static const char *const steps[] = {
+		"CREATE TABLE BROWSE_TOTALS(kind INTEGER PRIMARY KEY, total INTEGER NOT NULL)",
+		"CREATE TABLE LISTENING_TOTALS(day TEXT PRIMARY KEY, seconds REAL NOT NULL, plays INTEGER NOT NULL)",
+		"INSERT INTO LISTENING_TOTALS SELECT day,COALESCE(SUM(seconds),0),COALESCE(SUM(plays),0)"
+		" FROM LISTENING_DAYS GROUP BY day",
+		"INSERT INTO LISTENING_TOTALS VALUES('*',COALESCE((SELECT SUM(seconds) FROM LISTENING_TOTALS),0),"
+		" COALESCE((SELECT SUM(plays) FROM PLAY_COUNTS),0))",
+		TOTAL_TRIGGER("listening_total_add", "INSERT", "LISTENING_DAYS",
+					  DAY_ADD("NEW", "+") ";" ALL_SECONDS("+COALESCE(NEW.seconds,0)")),
+		TOTAL_TRIGGER("listening_total_remove", "DELETE", "LISTENING_DAYS",
+					  DAY_ADD("OLD", "-") ";" ALL_SECONDS("-COALESCE(OLD.seconds,0)")),
+		TOTAL_TRIGGER("listening_total_update", "UPDATE OF day,seconds,plays", "LISTENING_DAYS",
+					  DAY_ADD("OLD", "-") ";" DAY_ADD("NEW", "+") ";"
+					  ALL_SECONDS("+COALESCE(NEW.seconds,0)-COALESCE(OLD.seconds,0)")),
+		TOTAL_TRIGGER("lifetime_plays_add", "INSERT", "PLAY_COUNTS", ALL_PLAYS("+NEW.plays")),
+		TOTAL_TRIGGER("lifetime_plays_remove", "DELETE", "PLAY_COUNTS", ALL_PLAYS("-OLD.plays")),
+		TOTAL_TRIGGER("lifetime_plays_update", "UPDATE OF plays", "PLAY_COUNTS", ALL_PLAYS("+NEW.plays-OLD.plays")),
+	};
+	if (!exec("SAVEPOINT install_totals")) {
+		return false;
+	}
+	bool ok = true;
+	for (size_t i = 0; ok && i < sizeof(steps) / sizeof(steps[0]); i++) {
+		ok = exec(steps[i]);
+	}
+	for (size_t i = 0; ok && i < sizeof(count_sources) / sizeof(count_sources[0]); i++) {
+		ok = count_source_install(i);
+	}
+	if (ok && exec("RELEASE install_totals")) {
+		return true;
+	}
+	exec("ROLLBACK TO install_totals");
+	exec("RELEASE install_totals");
+	return false;
+}
+
+#undef TOTAL_TRIGGER
+#undef DAY_ADD
+#undef ALL_SECONDS
+#undef ALL_PLAYS
+
+static bool totals_ready;
+
+static int browse_total(library_list_t kind, library_filter_t filter) {
+	if (!totals_ready || filter != LIBRARY_FILTER_NONE) {
+		return -1;
+	}
+	sqlite3_stmt *stmt = NULL;
+	int total = -1;
+	if (sqlite3_prepare_v2(db, "SELECT total FROM BROWSE_TOTALS WHERE kind=?1", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_int(stmt, 1, kind);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			total = sqlite3_column_int(stmt, 0);
+		}
+	}
+	sqlite3_finalize(stmt);
+	return total;
+}
+
 // Opens the file and brings its schema up to date: everything library_open()
 // does before the index is shared with other threads.
 static bool db_open_file(const char *db_path) {
@@ -1427,6 +1551,7 @@ static bool db_open_file(const char *db_path) {
 
 	album_groups_fill();
 	album_keys_fill();
+	totals_ready = totals_install();
 	return true;
 }
 
@@ -1787,7 +1912,10 @@ static int count_rows(const char *sql) {
 
 int library_track_count(void) {
 	pthread_mutex_lock(&db_lock);
-	int count = count_rows("SELECT COUNT(*) FROM MEDIA_TABLE");
+	int count = db ? browse_total(LIBRARY_LIST_TRACKS, LIBRARY_FILTER_NONE) : -1;
+	if (count < 0) {
+		count = count_rows("SELECT COUNT(*) FROM MEDIA_TABLE");
+	}
 	pthread_mutex_unlock(&db_lock);
 	return count;
 }
@@ -3183,9 +3311,9 @@ library_index_t *library_index_open(library_list_t kind, library_filter_t filter
 	// The count first, so the row ids land in one allocation of the right size
 	// rather than a dozen doublings with a copy each. Both queries run under
 	// the same lock, so nothing can change between them.
-	int expected = 0;
+	int expected = browse_total(kind, filter);
 	sqlite3_stmt *stmt = NULL;
-	if (db && sqlite3_prepare_v2(db, count_sql, -1, &stmt, NULL) == SQLITE_OK) {
+	if (expected < 0 && sqlite3_prepare_v2(db, count_sql, -1, &stmt, NULL) == SQLITE_OK) {
 		if (bound) {
 			sqlite3_bind_text(stmt, 1, value, -1, SQLITE_TRANSIENT);
 		}
@@ -3195,9 +3323,11 @@ library_index_t *library_index_open(library_list_t kind, library_filter_t filter
 		sqlite3_finalize(stmt);
 	}
 
-	if (expected > 0) {
-		ix->rows = malloc((size_t)expected * sizeof(*ix->rows));
+	int capacity = expected > 0 ? expected : 0;
+	if (capacity > 0) {
+		ix->rows = malloc((size_t)capacity * sizeof(*ix->rows));
 		if (!ix->rows) {
+			exec("PRAGMA cache_size=-256");
 			pthread_mutex_unlock(&db_lock);
 			free(ix);
 			return NULL;
@@ -3209,11 +3339,24 @@ library_index_t *library_index_open(library_list_t kind, library_filter_t filter
 		ix->bucket_rows[i] = last_bucket_row[i] = -1;
 	}
 	stmt = NULL;
-	if (ix->rows && db && sqlite3_prepare_v2(db, rows_sql, -1, &stmt, NULL) == SQLITE_OK) {
+	if (sqlite3_prepare_v2(db, rows_sql, -1, &stmt, NULL) == SQLITE_OK) {
 		if (bound) {
 			sqlite3_bind_text(stmt, 1, value, -1, SQLITE_TRANSIENT);
 		}
-		while (ix->count < expected && sqlite3_step(stmt) == SQLITE_ROW) {
+		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			if (ix->count == capacity) {
+				int next = capacity > 0 ? capacity + capacity / 2 + 1 : 32;
+				int32_t *rows = realloc(ix->rows, (size_t)next * sizeof(*rows));
+				if (!rows) {
+					sqlite3_finalize(stmt);
+					exec("PRAGMA cache_size=-256");
+					pthread_mutex_unlock(&db_lock);
+					library_index_close(ix);
+					return NULL;
+				}
+				ix->rows = rows;
+				capacity = next;
+			}
 			ix->rows[ix->count++] = (int32_t)sqlite3_column_int64(stmt, 0);
 			const char *second = (const char *)sqlite3_column_text(stmt, 1);
 			char letter = keyed ? library_index_letter_of_key(second) : library_index_letter(second ? second : "");
@@ -8497,12 +8640,19 @@ void library_stats_read(stats_period_t period, time_t now, listening_stats_t *ou
 	}
 	out->available = true;
 	sqlite3_stmt *s = NULL;
-	const char *where = "(?1='' OR (day>=?1 AND day<?2))";
+	const char *where = "day>=?1 AND day<?2";
 	char sql[4096];
-	snprintf(sql, sizeof(sql),
-	         "SELECT COALESCE(SUM(seconds),0),COALESCE(SUM(plays),0) FROM LISTENING_DAYS WHERE %s", where);
+	const char *daily_source = totals_ready ? "LISTENING_TOTALS" : "LISTENING_DAYS";
+	if (period == STATS_ALL && totals_ready) {
+		snprintf(sql, sizeof(sql), "SELECT seconds,plays FROM LISTENING_TOTALS WHERE day='*'");
+	} else {
+		snprintf(sql, sizeof(sql), "SELECT COALESCE(SUM(seconds),0),COALESCE(SUM(plays),0) FROM %s%s",
+				 daily_source, period == STATS_ALL ? "" : " WHERE day>=?1 AND day<?2");
+	}
 	if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK) {
-		stats_bind(s, out);
+		if (period != STATS_ALL) {
+			stats_bind(s, out);
+		}
 		if (sqlite3_step(s) == SQLITE_ROW) {
 			out->seconds = sqlite3_column_double(s, 0);
 			out->plays = sqlite3_column_int64(s, 1);
@@ -8510,9 +8660,8 @@ void library_stats_read(stats_period_t period, time_t now, listening_stats_t *ou
 	}
 	sqlite3_finalize(s);
 	s = NULL;
-	// All retains the existing lifetime counter; dated ranges deliberately do
-	// not invent dates for plays recorded before this feature was installed.
-	if (period == STATS_ALL &&
+	// Lifetime plays include the legacy counter; dated ranges use dated plays.
+	if (period == STATS_ALL && !totals_ready &&
 	    sqlite3_prepare_v2(db, "SELECT COALESCE(SUM(plays),0) FROM PLAY_COUNTS", -1, &s, NULL) == SQLITE_OK) {
 		if (sqlite3_step(s) == SQLITE_ROW)
 			out->plays = sqlite3_column_int64(s, 0);
@@ -8520,11 +8669,11 @@ void library_stats_read(stats_period_t period, time_t now, listening_stats_t *ou
 	sqlite3_finalize(s);
 	s = NULL;
 	const char *bucket = period == STATS_YEAR ? "substr(day,1,7)" : "day";
-	snprintf(sql, sizeof(sql),
-	         "SELECT %s,SUM(seconds) FROM LISTENING_DAYS WHERE day>=?1 AND day<?2 GROUP BY 1", bucket);
+	snprintf(sql, sizeof(sql), "SELECT %s,SUM(seconds) FROM %s WHERE day>=?1 AND day%s?2 GROUP BY 1",
+			 bucket, daily_source, period == STATS_ALL ? "<=" : "<");
 	if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK) {
 		sqlite3_bind_text(s, 1, out->bucket_keys[0], -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(s, 2, period == STATS_ALL ? "9999" : out->until, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(s, 2, period == STATS_ALL ? out->bucket_keys[out->bucket_count - 1] : out->until, -1, SQLITE_TRANSIENT);
 		while (sqlite3_step(s) == SQLITE_ROW) {
 			const char *key = (const char *)sqlite3_column_text(s, 0);
 			for (int i = 0; i < out->bucket_count; i++)
@@ -8535,9 +8684,9 @@ void library_stats_read(stats_period_t period, time_t now, listening_stats_t *ou
 	sqlite3_finalize(s);
 	s = NULL;
 	if (period == STATS_YEAR) {
-		const char *daily = "SELECT CAST(strftime('%j',day) AS INTEGER), SUM(plays)"
-							" FROM LISTENING_DAYS WHERE day>=?1 AND day<?2 GROUP BY day";
-		if (sqlite3_prepare_v2(db, daily, -1, &s, NULL) == SQLITE_OK) {
+		snprintf(sql, sizeof(sql), "SELECT CAST(strftime('%%j',day) AS INTEGER), SUM(plays)"
+				 " FROM %s WHERE day>=?1 AND day<?2 GROUP BY day", daily_source);
+		if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK) {
 			stats_bind(s, out);
 			while (sqlite3_step(s) == SQLITE_ROW) {
 				int day = sqlite3_column_int(s, 0) - 1;

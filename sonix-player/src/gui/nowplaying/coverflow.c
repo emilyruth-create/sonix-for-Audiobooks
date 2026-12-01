@@ -10,22 +10,21 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/nowplaying/player.h"
-#include "src/gui/shell/scrolltext.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
-#include "src/gui/shell/topbar.h"
 #include "src/system/core/config.h"
 #include "src/system/playback/device_state.h"
 #include "src/system/core/lang.h"
+#include "src/system/core/utils.h"
 #include "src/system/library/library.h"
 #include "src/system/playback/playlist.h"
-#include "src/system/core/utils.h"
 
 // ---------------------------------------------------------------------------
 // The crate
 //
-// A column of records seen from the front. The one in the middle faces the
-// viewer; the ones above and below are turned away from it, so each shows its
+// A column on the portrait display reads as a row when the player is held
+// sideways. The selected sleeve faces the viewer; neighboring sleeves turn
+// away, so each shows its
 // outer edge nearer and its inner edge -- the one towards the middle --
 // further. The inner edges converge and everything runs back towards a point
 // behind the middle record.
@@ -44,8 +43,7 @@
 //
 //     CF_MID_W * (CF_MID_W + CF_LEAN_H)
 //
-// however fast the column is moving, and nothing at all when it is still. It
-// also only happens while a finger is down.
+// however fast the column is moving, and nothing at all when it is still.
 //
 // What gets turned is not the cover but the RECORD: a square built once per
 // place, holding the card and, on it, the artwork -- or the album glyph when
@@ -54,14 +52,13 @@
 // printed on it rather than somebody else's sleeve.
 // ---------------------------------------------------------------------------
 
-// Two records above the middle and two below are what fits. The column is
-// walked through the positions in between, so one extra place is carried: at
-// any moment one of the six is off an edge.
-#define CF_BEFORE 2
+// Four neighbors on either side, and one more slot for fractional scroll.
+#define CF_BEFORE 4
 #define CF_SLOTS COVERLOADER_COVERFLOW_COUNT
 
 // The record: the size a square is decoded, built and drawn at.
 #define CF_MID_W COVER_ALBUM_THUMB_SIZE
+#define CF_FRONT_SCALE ((LV_SCALE_NONE * 116 + 50) / 100)
 
 // The height a fully turned record comes out at, and how wide its far edge is
 // as a percentage of its near one. Together they are the angle.
@@ -81,8 +78,8 @@
 // How far apart the places are, centre to centre. Less than the middle record
 // is tall on purpose: the record beside it tucks behind it, which is what gives
 // the column a front and a back instead of a stack of tiles.
-#define CF_PITCH_NEAR 118 // between the middle and the place next to it
-#define CF_PITCH_FAR 86   // between two turned places further out
+#define CF_PITCH_NEAR 147 // between the middle and the place next to it
+#define CF_PITCH_FAR_MAX 60 // between two turned places further out
 
 // How far the finger travels to move the column by one record.
 #define CF_STEP_PX 96
@@ -92,9 +89,11 @@
 
 // The throw: a release carries on at the speed the finger had, slowing to a
 // stop, and settles on whichever record it ended nearest.
-#define CF_FLING_MS 260
+#define CF_FLING_MS 480
 #define CF_SETTLE_MS 220
-#define CF_FLING_MAX_PLACES 6
+#define CF_FLING_MAX_PLACES 16
+#define CF_FLING_GRACE_MS 65
+#define CF_FLING_STOP_MS 120
 
 // The band at the bottom of the Musica page the opening pull has to start in,
 // and the travel that hands the sheet over to the finger.
@@ -102,66 +101,26 @@
 #define CF_EDGE_COMMIT_PX 12
 
 // The grip at the top: how far down it sits and how big a target it is.
-#define CF_BAR_TOP 2
 #define CF_BAR_HIT_W 180
-#define CF_BAR_HIT_H 46
+#define CF_BAR_HIT_H 32
 
 // The slide, when the finger lets go part way.
 #define CF_SHEET_MS 260
 
 // The turn, and the card behind the record.
 #define CF_FLIP_MS 130
-#define CF_BACK_W 380
-#define CF_BACK_PAD 18
-#define CF_BACK_BODY_W (CF_BACK_W - 2 * CF_BACK_PAD)
-#define CF_BACK_H_MIN 120
+#define CF_BACK_TURN_MS 160
+#define CF_BACK_W_MAX 632
+#define CF_BACK_PAD 20
+#define CF_BACK_H_MIN 168
 #define CF_BACK_LIST_MAX 400
-#define CF_BACK_ROW_H 50
+#define CF_BACK_ROW_H 62
 #define CF_BACK_ROWS 64
 #define CF_BACK_RADIUS 16
 
 // The scroll position is kept in 16.16 of a place, so a drag moves the column
 // by fractions of a record and every record's angle moves with it.
 #define CF_ONE 65536
-
-// The light the record in the middle throws.
-//
-// Not LVGL's box shadow, for two reasons.
-//
-// The first is where it stops. A box shadow reaches about half its blur plus
-// its spread and then ends -- the fall is close enough to a straight line that
-// the last step to nothing is a visible ring.
-//
-// The second is banding. The panel is RGB565, so a long ramp of one colour over
-// artwork crosses a quantisation step every few pixels and each of those steps
-// is a contour line. Nothing in a style can dither that, because nothing in a
-// style knows where the pixel is.
-//
-// So the halo is painted here instead: one 8-bit alpha map, whose colour comes
-// from the image's recolour and therefore still changes per album without the
-// map being repainted, with a cubic fall to exactly nothing and an ordered
-// dither of a few levels laid over it. An A8 image with no transform and no
-// clipping radius is drawn by LVGL as a plain mask blend -- the same work a box
-// shadow does, without the blur.
-//
-// It is painted around a rectangle sitting inside the record, so the light
-// clears the sleeve on every side; with no vertical offset it rings the sleeve
-// instead of pooling under it. That rectangle follows the record's height,
-// which shrinks as the record turns, so a sleeve seen at an angle throws a
-// flatter light than one facing the front.
-#define CF_GLOW_INSET 12
-#define CF_GLOW_MIN_H 10
-#define CF_GLOW_RADIUS 20
-#define CF_GLOW_REACH 52 // how far past the caster the light still reaches
-#define CF_GLOW_OPA 210	 // and how strong it is against the caster's own edge
-
-// How many levels of alpha the dither moves a pixel by, either way. An RGB565
-// step over artwork is worth some eight to ten levels of alpha, so half of one
-// is enough to break a contour and little enough not to read as noise.
-#define CF_GLOW_DITHER 5
-
-#define CF_GLOW_MAX_W (CF_MID_W - 2 * CF_GLOW_INSET + 2 * CF_GLOW_REACH)
-#define CF_GLOW_MAX_H CF_GLOW_MAX_W
 
 typedef struct {
 	lv_obj_t *image;         // the record: the only object a place has
@@ -173,16 +132,14 @@ typedef struct {
 	int index;               // the album it is bound to, -1 for none
 	bool requested;
 	bool settled; // the worker has answered, one way or the other
-	bool has_cover;
 	lv_opa_t opacity; // last opacity applied to this slot's image
-	uint32_t tone; // the sleeve's dominant colour, for the glow under the middle
 } cf_slot_t;
 
 static cf_slot_t slots[CF_SLOTS];
 static lv_obj_t *sheet; // the page itself, which slides in from the bottom edge
 static lv_obj_t *viewport;
-static lv_obj_t *bar_hit;
-static lv_obj_t *title_label;
+static lv_obj_t *bar_hit, *bar_grip;
+static lv_obj_t *caption, *title_label, *artist_label;
 static lv_obj_t *empty_label;
 static lv_timer_t *poll_timer;
 
@@ -190,13 +147,27 @@ static lv_timer_t *poll_timer;
 // around to show.
 static lv_obj_t *back_veil;
 static lv_obj_t *back_card;
+static lv_obj_t *back_turn;
+static lv_draw_buf_t *back_turn_snapshot;
+static lv_draw_buf_t *back_turn_frame;
 static lv_obj_t *back_body;
 static lv_obj_t *back_title;
+static int back_width;
+static char back_cover_path[512];
+static bool back_preload_started;
 static char back_album[256]; // the name as the library spells it, not as the title shows it
 static lv_obj_t *back_sub;
 static lv_obj_t *back_list;
 static library_index_t *back_ix;
 static int back_count;
+static int back_rows_count;
+static bool back_caching;
+typedef struct {
+	lv_obj_t *text;
+	lv_obj_t *image;
+	lv_draw_buf_t *pixels;
+} cf_back_row_t;
+static cf_back_row_t back_rows[CF_BACK_ROWS];
 static bool flipped;
 static bool flipping;
 
@@ -207,16 +178,10 @@ static int32_t scroll_max;
 static int centre;
 static int mid_x;
 static int mid_y;
-static lv_obj_t *glow_obj;
-static lv_image_dsc_t glow_dsc;
-static uint8_t *glow_map; // the alpha map, always CF_GLOW_MAX_W wide whatever is drawn in it
-static int glow_map_w = -1, glow_map_h = -1; // the caster it was painted for
-// Filled in as the places are laid out: the record nearest the middle wins.
-static int32_t glow_best;
-static int glow_bottom;
-static int glow_height;
-static uint32_t glow_tone;
-static int sheet_h;
+static int pitch_far;
+static int layout_front = -1;
+static int sheet_w, sheet_h;
+static bool sheet_dragging;
 static bool sheet_open;
 static bool sheet_ready; // the buffers are allocated and the album list is open
 
@@ -228,6 +193,7 @@ static bool enabled_loaded;
 #define CF_WINDOW 16
 typedef struct {
 	char name[192];
+	char artist[256];
 	char path[512];
 	bool has_path;
 } cf_row_t;
@@ -388,21 +354,11 @@ static void warp_square(const uint16_t *src, int height, bool near_bottom, uint8
 		const uint16_t *srow = src + (size_t)line * W;
 		uint16_t *drgb = (uint16_t *)dst + (size_t)y * W;
 		uint8_t *dalpha = dst + rgb_bytes + (size_t)y * W;
-
-		// The alpha of a row is one run of solid between two runs of nothing:
-		// three memsets, rather than a store per pixel inside the tight loop.
-		if (x0) {
-			memset(dalpha, 0, (size_t)x0);
-		}
+		memset(dalpha, 0, (size_t)x0);
 		memset(dalpha + x0, 0xFF, (size_t)width);
-		if (W - x0 - width > 0) {
-			memset(dalpha + x0 + width, 0, (size_t)(W - x0 - width));
-		}
+		memset(dalpha + x0 + width, 0, (size_t)(W - x0 - width));
 
-		// And the fraction of a pixel the row overhangs by, one on each side.
-		// This is the whole of the antialiasing: the sides of the trapezoid move
-		// by less than a pixel per row, so without it they climb in visible
-		// steps of three or four rows at a time.
+		// The fraction of a pixel the shape overhangs by, one on each side.
 		uint8_t soft = (uint8_t)(edge * 255 / 32);
 		if (soft) {
 			if (x0 > 0) {
@@ -467,6 +423,12 @@ static void face_fill(uint16_t *face, lv_color_t colour) {
 	}
 }
 
+// Rotate the original pixels a quarter-turn counterclockwise as they are
+// printed onto the face. A moving sleeve can then read consecutive rows.
+static uint16_t *face_pixel(uint16_t *face, int x, int y) {
+	return face + (size_t)(CF_MID_W - 1 - x) * CF_MID_W + y;
+}
+
 // Lays an ARGB8888 glyph (which is what every icon in this player is) over the
 // card, tinted, with its own alpha.
 //
@@ -485,20 +447,20 @@ static void face_draw_glyph(uint16_t *face, const lv_image_dsc_t *glyph, lv_colo
 
 	for (int y = 0; y < gh; y++) {
 		const uint8_t *srow = glyph->data + (size_t)y * glyph->header.stride;
-		uint16_t *drow = face + (size_t)(oy + y) * CF_MID_W + ox;
 		for (int x = 0; x < gw; x++) {
 			unsigned a = srow[x * 4 + 3] * opa / 255;
 			if (!a) {
 				continue;
 			}
-			uint16_t c = drow[x];
+			uint16_t *dst = face_pixel(face, ox + x, oy + y);
+			uint16_t c = *dst;
 			unsigned r = ((c >> 11) & 0x1F) << 3;
 			unsigned g = ((c >> 5) & 0x3F) << 2;
 			unsigned b = (c & 0x1F) << 3;
 			r = (tr * a + r * (255 - a)) / 255;
 			g = (tg * a + g * (255 - a)) / 255;
 			b = (tb * a + b * (255 - a)) / 255;
-			drow[x] = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+			*dst = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 		}
 	}
 }
@@ -522,8 +484,9 @@ static void face_draw_cover(uint16_t *face, const cover_image_t *cover) {
 
 	for (int y = y0; y < y1; y++) {
 		const uint16_t *srow = (const uint16_t *)cover->pixels + (size_t)y * stride;
-		uint16_t *drow = face + (size_t)(oy + y) * CF_MID_W + ox;
-		memcpy(drow + x0, srow + x0, (size_t)(x1 - x0) * 2);
+		for (int x = x0; x < x1; x++) {
+			*face_pixel(face, ox + x, oy + y) = srow[x];
+		}
 	}
 }
 
@@ -535,8 +498,6 @@ static void face_paint(cf_slot_t *slot, const cover_image_t *cover) {
 	}
 	face_fill((uint16_t *)slot->face, theme()->surface);
 	face_draw_cover((uint16_t *)slot->face, cover);
-	slot->tone = cover_dominant_tone(cover);
-	slot->has_cover = true;
 	slot->warp_h = -1; // the turned copy is out of date
 }
 
@@ -547,8 +508,6 @@ static void face_reset(cf_slot_t *slot) {
 	}
 	face_fill((uint16_t *)slot->face, theme()->surface);
 	face_draw_glyph((uint16_t *)slot->face, &icon_album_big, theme()->text_secondary, 90);
-	slot->tone = 0; // no sleeve, no colour: the glow falls back to the accent
-	slot->has_cover = false;
 	slot->warp_h = -1; // the turned copy is out of date
 }
 
@@ -561,13 +520,13 @@ typedef struct {
 } fill_t;
 
 static bool window_fill_cb(const char *name, const char *path, const char *artist, void *user) {
-	(void)artist;
 	fill_t *fill = user;
 	if (fill->written >= CF_WINDOW) {
 		return false;
 	}
 	cf_row_t *row = &window_rows[fill->written++];
 	snprintf(row->name, sizeof(row->name), "%s", name ? name : "");
+	snprintf(row->artist, sizeof(row->artist), "%s", artist ? artist : "");
 	row->has_path = path && path[0];
 	snprintf(row->path, sizeof(row->path), "%s", row->has_path ? path : "");
 	return true;
@@ -625,33 +584,36 @@ static int slot_id(int i) {
 // places and may be anything in between.
 static int place_offset(int32_t d) {
 	int32_t away = d < 0 ? -d : d;
-	int32_t near_part = away > CF_ONE ? CF_ONE : away;
-	int32_t far_part = away > CF_ONE ? away - CF_ONE : 0;
-	int32_t px = (int32_t)(((int64_t)near_part * CF_PITCH_NEAR + (int64_t)far_part * CF_PITCH_FAR) >> 16);
-	return d < 0 ? -px : px;
+	int32_t near_part = LV_MIN(away, CF_ONE);
+	// Ease out of the central gap to match the spacing of the folded stack.
+	int32_t eased = near_part + (int32_t)(((int64_t)near_part * (CF_ONE - near_part)) >> 16);
+	int32_t px = (int32_t)(((int64_t)away * pitch_far + (int64_t)eased * (CF_PITCH_NEAR - pitch_far)) >> 16);
+	// Rotating the player clockwise maps increasing display Y to the left.
+	return d < 0 ? px : -px;
 }
 
-// How tall a place this far from the middle is drawn: full height facing the
-// viewer, CF_LEAN_H once it is a whole place away, and every value in between.
-static int place_height(int32_t d) {
-	int32_t away = d < 0 ? -d : d;
-	if (away > CF_ONE) {
-		away = CF_ONE;
-	}
-	return CF_MID_W - (int)(((int64_t)away * (CF_MID_W - CF_LEAN_H)) >> 16);
+static int place_fold(int32_t d) {
+	int32_t t = LV_MIN(abs(d), CF_ONE);
+	int32_t squared = (int32_t)(((int64_t)t * t) >> 16);
+	return (int)(((int64_t)squared * (3 * CF_ONE - 2 * t)) >> 16);
+}
+
+static int place_scale(int fold) {
+	return LV_SCALE_NONE + (int)(((int64_t)(CF_FRONT_SCALE - LV_SCALE_NONE) * (CF_ONE - fold)) >> 16);
 }
 
 // The outermost record fades over one place before its slot is recycled.
 // Smoothstep keeps the opacity continuous at both ends as the drag reverses.
 static lv_opa_t place_opacity(int32_t d) {
 	int32_t away = d < 0 ? -d : d;
-	if (away <= 2 * CF_ONE) {
+	int full = CF_BEFORE * CF_ONE;
+	if (away <= full) {
 		return LV_OPA_COVER;
 	}
-	if (away >= 3 * CF_ONE) {
+	if (away >= full + CF_ONE) {
 		return LV_OPA_TRANSP;
 	}
-	int t = (3 * CF_ONE - away) >> 8;
+	int t = (full + CF_ONE - away) >> 8;
 	return (lv_opa_t)((t * t * (768 - 2 * t) * 255u + (1u << 23)) >> 24);
 }
 
@@ -674,16 +636,16 @@ static void slot_turn(int i, int height) {
 	if (height > slot->warp_max_h) {
 		height = slot->warp_max_h;
 	}
-	if (slot->warp_h == height) {
+	if (slot->warp_h != height) {
+		warp_square((const uint16_t *)slot->face, height, i <= CF_BEFORE, slot->warp);
+		slot->warp_h = height;
+	} else if (slot->warp_dsc.data == slot->warp) {
 		return;
 	}
-
-	warp_square((const uint16_t *)slot->face, height, i > CF_BEFORE, slot->warp);
-	slot->warp_h = height;
 	slot->warp_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
 	slot->warp_dsc.header.cf = LV_COLOR_FORMAT_RGB565A8;
 	slot->warp_dsc.header.w = CF_MID_W;
-	slot->warp_dsc.header.h = (uint32_t)height;
+	slot->warp_dsc.header.h = height;
 	slot->warp_dsc.header.stride = CF_MID_W * 2;
 	slot->warp_dsc.data_size = (uint32_t)CF_MID_W * height * 3;
 	slot->warp_dsc.data = slot->warp;
@@ -716,7 +678,9 @@ static void slot_bind(int i) {
 		slot->opacity = opacity;
 		lv_obj_set_style_image_opa(slot->image, opacity, 0);
 	}
-	lv_obj_set_hidden(slot->image, opacity == LV_OPA_TRANSP);
+	if (i != CF_BEFORE || (!flipping && !flipped)) {
+		lv_obj_set_hidden(slot->image, opacity == LV_OPA_TRANSP);
+	}
 
 	if (slot->index != index) {
 		if (slot->requested) {
@@ -750,46 +714,35 @@ static void slot_bind(int i) {
 		}
 	}
 
-	int height = place_height(d);
+	int fold = place_fold(d);
+	int height = CF_MID_W - ((fold * (CF_MID_W - CF_LEAN_H)) >> 16);
 	slot_turn(i, height);
 	if (slot->warp_h > 0) {
 		height = slot->warp_h;
 	}
 	int y = mid_y + place_offset(d) - height / 2;
 	lv_obj_set_pos(slot->image, mid_x - CF_MID_W / 2, y);
-
-	// The glow belongs to whichever record is nearest the middle, and it is
-	// worked out here because this is the only place that knows where a place
-	// ended up. It swells as the record comes round to face the front: the
-	// height IS how far round it is, so the same number does both jobs.
-	int32_t away = d < 0 ? -d : d;
-	if (away < glow_best) {
-		glow_best = away;
-		glow_bottom = y + height;
-		glow_height = height;
-		glow_tone = slot->tone;
+	if (i != CF_BEFORE || (!flipping && !flipped)) {
+		lv_image_set_scale(slot->image, place_scale(fold));
 	}
 }
 
 // ---------------------------------------------------------------------------
 // Moving the column without losing the pictures
 //
-// When the column advances by one place, five of the six records on screen are
-// the same five: they have simply moved up a place. Rebinding each slot from
-// scratch would throw all five faces away and ask for them again, emptying the
+// When the selection advances by one place, most of the faces are already
+// loaded in adjacent slots. Rebinding each slot from scratch would throw
+// those faces away and ask for them again, emptying the
 // crate for as long as the finger keeps moving.
 //
-// So the faces move with the records. What stays with the slot is its turned
-// copy, because that belongs to the place and not to the record: a place above
-// the middle turns the other way from one below it, and the two by the middle
-// are the only ones that can be seen straight. The turned copy is therefore
-// marked out of date and worked out again, which is two or three warps -- the
-// same order as one frame of a drag, and once per place crossed rather than
-// once per frame.
+// Move the turned bitmap with the face whenever the destination can use
+// it. The two full-height buffers stay reserved for slots that can face
+// forward. This avoids rebuilding the whole stack at every crossed album.
 // ---------------------------------------------------------------------------
 
 static void faces_rotate(int delta) {
 	cf_slot_t old[CF_SLOTS];
+	bool warp_used[CF_SLOTS] = {0};
 	memcpy(old, slots, sizeof(old));
 	for (int i = 0; i < CF_SLOTS; i++) {
 		int to = i - delta;
@@ -802,169 +755,64 @@ static void faces_rotate(int delta) {
 		int from = (i + delta + CF_SLOTS) % CF_SLOTS;
 		cf_slot_t *slot = &slots[i];
 		slot->face = old[from].face;
-		if (from == i + delta) {
-			slot->has_cover = old[from].has_cover;
-			slot->tone = old[from].tone;
-			slot->index = old[from].index;
-			slot->settled = old[from].settled;
-			slot->requested = old[from].requested;
-		} else {
-			slot->index = -1;
-			slot->settled = false;
-			slot->requested = false;
-			face_reset(slot);
+		slot->warp = NULL;
+		slot->warp_h = -1;
+		bool retained = from == i + delta;
+		slot->index = retained ? old[from].index : -1;
+		slot->settled = retained && old[from].settled;
+		slot->requested = retained && old[from].requested;
+		if (retained && old[from].warp_max_h == slot->warp_max_h) {
+			slot->warp = old[from].warp;
+			warp_used[from] = true;
+			if ((i <= CF_BEFORE) == (from <= CF_BEFORE)) {
+				slot->warp_h = old[from].warp_h;
+			}
 		}
-		// The face this place is holding is not the one its turned copy was made
-		// from, whichever way it got here.
-		slots[i].warp_h = -1;
+	}
+	for (int i = 0; i < CF_SLOTS; i++) {
+		cf_slot_t *slot = &slots[i];
+		if (slot->warp) {
+			continue;
+		}
+		for (int from = 0; from < CF_SLOTS; from++) {
+			if (!warp_used[from] && old[from].warp_max_h == slot->warp_max_h) {
+				slot->warp = old[from].warp;
+				warp_used[from] = true;
+				break;
+			}
+		}
 	}
 }
 
-// Paints the alpha map for a caster of gw x gh.
-//
-// Every pixel's value is a function of one number: how far it lies outside the
-// rounded rectangle of the caster. `qx` and `qy` are the distances past the
-// straight part of each side, so both being at or below zero is inside, one of
-// them above is a flank -- where the answer is that one alone -- and both above
-// is a corner, the only place a square root is needed. That is some twenty
-// thousand pixels of the eighty thousand, which is why this can be done on
-// every frame of a drag.
-//
-// The buffer is always the full width so the rows of a short map still line up:
-// LVGL reads the stride from the descriptor, not from the width.
-static void glow_paint(int gw, int gh) {
-	static const uint8_t bayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
-
-	int w = gw + 2 * CF_GLOW_REACH;
-	int h = gh + 2 * CF_GLOW_REACH;
-	int r = CF_GLOW_RADIUS;
-	int hw = gw / 2, hh = gh / 2;
-	if (r > hw) {
-		r = hw;
+static void stack_covers(int closest) {
+	if (layout_front == closest) {
+		return;
 	}
-	if (r > hh) {
-		r = hh;
+	if (layout_front >= 0) {
+		lv_obj_move_foreground(slots[closest].image);
+		layout_front = closest;
+		return;
 	}
-	int cx = CF_GLOW_REACH + hw, cy = CF_GLOW_REACH + hh;
-
-	// The fall, worked out once: (1 - d/reach) squared. A straight line ends in
-	// a visible step however faint it is made; a square arrives at nothing with
-	// no slope left, which is what makes the edge of the light impossible to
-	// find. A cube does the same but spends so much of the reach near nothing
-	// that the halo turns into a rim.
-	static uint8_t fall[CF_GLOW_REACH + 1];
-	static bool fall_ready;
-	if (!fall_ready) {
-		for (int d = 0; d <= CF_GLOW_REACH; d++) {
-			int inv = 256 - d * 256 / CF_GLOW_REACH;
-			fall[d] = (uint8_t)(((int64_t)CF_GLOW_OPA * inv * inv) >> 16);
+	layout_front = closest;
+	// At the midpoint the two foremost sleeves clear one another. Switch
+	// depth there so an incoming sleeve never jumps on top of its neighbor.
+	int centre_twice = 2 * CF_BEFORE + 1;
+	int order = 0;
+	for (int distance = CF_SLOTS * 2 - 1; distance > 0; distance -= 2) {
+		int left = (centre_twice - distance) / 2;
+		int right = (centre_twice + distance) / 2;
+		int farther = closest == CF_BEFORE ? right : left;
+		int nearer = closest == CF_BEFORE ? left : right;
+		if (farther >= 0 && farther < CF_SLOTS) {
+			lv_obj_move_to_index(slots[farther].image, order++);
 		}
-		fall_ready = true;
-	}
-
-	// The horizontal term does not change down a column.
-	static int qxs[CF_GLOW_MAX_W];
-	for (int x = 0; x < w; x++) {
-		int off = x - cx;
-		qxs[x] = (off < 0 ? -off : off) - (hw - r);
-	}
-
-	for (int y = 0; y < h; y++) {
-		int off = y - cy;
-		int qy = (off < 0 ? -off : off) - (hh - r);
-		uint8_t *row = glow_map + (size_t)y * CF_GLOW_MAX_W;
-		const uint8_t *dither = &bayer[(y & 3) * 4];
-
-		for (int x = 0; x < w; x++) {
-			int qx = qxs[x];
-			int d;
-			if (qx > 0 && qy > 0) {
-				d = (int)utils_isqrt32((uint32_t)(qx * qx + qy * qy)) - r;
-			} else {
-				d = (qx > qy ? qx : qy) - r;
-			}
-			if (d < 0) {
-				d = 0;
-			}
-			if (d >= CF_GLOW_REACH) {
-				row[x] = 0;
-				continue;
-			}
-
-			int a = fall[d];
-			// Only where there is room to move it. At the very top and the very
-			// bottom of the ramp there is no band to break, and a dither there
-			// is just speckle in the dark or a flat patch made rough.
-			if (a > CF_GLOW_DITHER && a < 255 - CF_GLOW_DITHER) {
-				a += (dither[x & 3] - 8) * CF_GLOW_DITHER / 8;
-			}
-			row[x] = (uint8_t)(a < 0 ? 0 : (a > 255 ? 255 : a));
+		if (nearer >= 0 && nearer < CF_SLOTS) {
+			lv_obj_move_to_index(slots[nearer].image, order++);
 		}
 	}
-
-	glow_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-	glow_dsc.header.cf = LV_COLOR_FORMAT_A8;
-	glow_dsc.header.w = (uint32_t)w;
-	glow_dsc.header.h = (uint32_t)h;
-	glow_dsc.header.stride = CF_GLOW_MAX_W;
-	glow_dsc.data = glow_map;
-	glow_dsc.data_size = (uint32_t)CF_GLOW_MAX_W * (uint32_t)h;
-	lv_image_set_src(glow_obj, &glow_dsc);
-	lv_obj_invalidate(glow_obj);
-}
-
-// Puts the pool of light where the last pass over the places said it goes.
-static void place_glow(void) {
-	if (!glow_obj || !glow_map) {
-		return;
-	}
-	if (glow_best == INT32_MAX || album_count <= 0) {
-		lv_obj_set_hidden(glow_obj, true);
-		return;
-	}
-	// Full strength only when the record is facing the front, nothing at all
-	// when it is fully turned: a pool of light under a record seen edge-on is
-	// light with nothing to come from.
-	int span = CF_MID_W - CF_LEAN_H;
-	int upright = glow_height - CF_LEAN_H;
-	if (upright < 0) {
-		upright = 0;
-	}
-	int opa = CF_GLOW_OPA * upright / span;
-	if (opa <= 0) {
-		lv_obj_set_hidden(glow_obj, true);
-		return;
-	}
-	// Inside the record and centred on it, so what escapes is a ring and not a
-	// pool. The width never changes -- a record's width does not -- while the
-	// height is whatever the turn has left of it.
-	int gw = CF_MID_W - CF_GLOW_INSET * 2;
-	int gh = glow_height - CF_GLOW_INSET * 2;
-	if (gh < CF_GLOW_MIN_H) {
-		gh = CF_GLOW_MIN_H;
-	}
-
-	// The map is repainted only when the caster's shape changes, which during a
-	// drag is once a frame and while the column is still is never.
-	if (gw != glow_map_w || gh != glow_map_h) {
-		glow_paint(gw, gh);
-		glow_map_w = gw;
-		glow_map_h = gh;
-	}
-
-	int top = glow_bottom - glow_height + (glow_height - gh) / 2;
-	lv_obj_set_hidden(glow_obj, false);
-	lv_obj_set_pos(glow_obj, mid_x - gw / 2 - CF_GLOW_REACH, top - CF_GLOW_REACH);
-	// The colour is the image's recolour, which is what lets one alpha map serve
-	// every album.
-	lv_obj_set_style_image_recolor(glow_obj, lv_color_hex(glow_tone ? glow_tone : lv_color_to_u32(theme()->accent)),
-								   0);
-	lv_obj_set_style_image_recolor_opa(glow_obj, LV_OPA_COVER, 0);
-	lv_obj_set_style_image_opa(glow_obj, (lv_opa_t)opa, 0);
 }
 
 static void relayout(void) {
-	glow_best = INT32_MAX;
 	int base = scroll >> 16;
 	if (layout_base != INT32_MIN && base != layout_base && slots[0].face) {
 		int delta = base - layout_base;
@@ -984,7 +832,8 @@ static void relayout(void) {
 	}
 	layout_base = base;
 
-	int closest = CF_BEFORE + (scroll - (base << 16) > CF_ONE / 2);
+	int closest = CF_BEFORE + (scroll - (base << 16) >= CF_ONE / 2);
+	stack_covers(closest);
 	int id = slot_id(closest);
 	if (id != priority_id) {
 		coverloader_prioritize(id);
@@ -996,7 +845,6 @@ static void relayout(void) {
 			slot_bind(i);
 		}
 	}
-	place_glow();
 }
 
 static void refresh_title(void) {
@@ -1004,7 +852,9 @@ static void refresh_title(void) {
 	// The row's name is the album's value (name and key, see library.h).
 	char shown[256];
 	library_album_title(album ? album->name : "", shown, sizeof(shown));
-	scrolltext_set(title_label, shown);
+	lv_label_set_text(title_label, shown);
+	lv_label_set_text(artist_label, album ? album->artist : "");
+	lv_obj_set_hidden(artist_label, !album || !album->artist[0]);
 	if (album_count <= 0) {
 		lv_obj_set_hidden(empty_label, false);
 	} else {
@@ -1015,7 +865,7 @@ static void refresh_title(void) {
 // Moves the column to an absolute position and redraws it. The name under the
 // crate follows the record nearest the middle, so it changes halfway between
 // two rather than only when everything has come to rest.
-static void scroll_set(int32_t value) {
+static void scroll_set(int64_t value) {
 	if (value < 0) {
 		value = 0;
 	}
@@ -1026,7 +876,7 @@ static void scroll_set(int32_t value) {
 		return;
 	}
 	scroll = value;
-	int nearest = (int)((scroll + CF_ONE / 2) >> 16);
+	int nearest = (int)(((int64_t)scroll + CF_ONE / 2) >> 16);
 	relayout();
 	if (nearest != centre) {
 		centre = nearest;
@@ -1119,6 +969,17 @@ typedef struct {
 	char artist[192];
 } track_fill_t;
 
+static bool back_cover_matches(const char *path) {
+	if (!back_preload_started) {
+		return false;
+	}
+	if (strcmp(back_cover_path, path) == 0) {
+		return true;
+	}
+	uint64_t selected, album;
+	return cover_known_id(path, &selected) && cover_known_id(back_cover_path, &album) && selected == album;
+}
+
 static void track_clicked_cb(lv_event_t *e) {
 	if (player_sheet_drag_active() || switcher_back_drag_active()) {
 		return; // a swipe across the list, not a tap
@@ -1132,6 +993,12 @@ static void track_clicked_cb(lv_event_t *e) {
 	// the folder the file happens to live in. The handle is cloned, not handed
 	// over: the card keeps its own to draw from.
 	if (device_state_play_index(library_index_clone(back_ix), index)) {
+		char path[512];
+		if (playlist_current_path(path, sizeof(path)) && back_cover_matches(path)) {
+			player_stage_album_cover(path, back_cover_path);
+			// The player now owns the handoff, including work still decoding.
+			back_preload_started = false;
+		}
 		// Say which record is playing: "play consecutive albums" needs to know
 		// what is ending to pick what comes next. The name comes from back_album
 		// and not from the title label: the label is in LV_LABEL_LONG_DOT, which
@@ -1144,62 +1011,151 @@ static void track_clicked_cb(lv_event_t *e) {
 	switch_screen(player_screen);
 }
 
+static void back_rotate_text(lv_obj_t *text, int x) {
+	lv_obj_align(text, LV_ALIGN_CENTER, x, 0);
+	lv_obj_set_style_transform_pivot_x(text, lv_pct(50), 0);
+	lv_obj_set_style_transform_pivot_y(text, lv_pct(50), 0);
+	lv_obj_set_style_transform_rotation(text, -900, 0);
+}
+
+static void back_row_release(cf_back_row_t *row) {
+	lv_image_set_src(row->image, NULL);
+	lv_draw_buf_destroy(row->pixels);
+	row->pixels = NULL;
+	lv_obj_set_hidden(row->text, false);
+}
+
+// Keep the visible rows and a small lookahead in panel-native pixels.
+static void back_cache_rows(void) {
+	if (back_caching) {
+		return;
+	}
+	back_caching = true;
+	int scroll_x = LV_MAX(0, lv_obj_get_scroll_x(back_list));
+	int first = LV_MAX(0, scroll_x / CF_BACK_ROW_H - 1);
+	int last = LV_MIN(back_rows_count, (scroll_x + lv_obj_get_width(back_list)) / CF_BACK_ROW_H + 2);
+	for (int i = 0; i < back_rows_count; i++) {
+		if ((i < first - 2 || i >= last + 2) && back_rows[i].pixels) {
+			back_row_release(&back_rows[i]);
+		}
+	}
+	for (int i = first; i < last; i++) {
+		cf_back_row_t *row = &back_rows[i];
+		if (row->pixels) {
+			continue;
+		}
+		lv_obj_set_style_transform_rotation(row->text, 0, 0);
+		lv_draw_buf_t *text = lv_snapshot_take(row->text, LV_COLOR_FORMAT_ARGB8888);
+		lv_obj_set_style_transform_rotation(row->text, -900, 0);
+		if (!text) {
+			break;
+		}
+		row->pixels = lv_draw_buf_create(text->header.h, text->header.w, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+		if (row->pixels) {
+			lv_draw_rotate(text->data, row->pixels->data, text->header.w, text->header.h,
+						   text->header.stride, row->pixels->header.stride,
+						   LV_DISPLAY_ROTATION_90, LV_COLOR_FORMAT_ARGB8888);
+			lv_image_set_src(row->image, row->pixels);
+			lv_obj_set_hidden(row->text, true);
+		}
+		lv_draw_buf_destroy(text);
+		if (!row->pixels) {
+			break;
+		}
+	}
+	back_caching = false;
+}
+
+static void back_list_scroll_cb(lv_event_t *e) {
+	(void)e;
+	if (flipped && !flipping) {
+		back_cache_rows();
+	}
+}
+
 static bool track_fill_cb(const char *name, const char *path, const char *artist, void *user) {
-	(void)path;
 	track_fill_t *fill = user;
 	if (fill->written >= CF_BACK_ROWS) {
 		return false;
 	}
-	if (fill->written == 0 && artist && artist[0]) {
-		snprintf(fill->artist, sizeof(fill->artist), "%s", artist);
+	if (fill->written == 0) {
+		if (artist && artist[0]) {
+			snprintf(fill->artist, sizeof(fill->artist), "%s", artist);
+		}
+		if (path) {
+			snprintf(back_cover_path, sizeof(back_cover_path), "%s", path);
+		}
 	}
 	int number = ++fill->written;
 
 	lv_obj_t *row = lv_obj_create(back_list);
 	lv_obj_remove_style_all(row);
-	lv_obj_set_size(row, lv_pct(100), CF_BACK_ROW_H);
-	lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_column(row, 12, 0);
+	lv_obj_set_size(row, CF_BACK_ROW_H, lv_pct(100));
 	lv_obj_set_style_radius(row, 8, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
 	lv_obj_set_scrollable(row, false);
 	lv_obj_set_clickable(row, true);
 	lv_obj_add_event_cb(row, track_clicked_cb, LV_EVENT_CLICKED, (void *)(intptr_t)(number - 1));
 
+	cf_back_row_t *cached = &back_rows[number - 1];
+	lv_obj_t *text = lv_obj_create(row);
+	cached->text = text;
+	lv_obj_remove_style_all(text);
+	lv_obj_set_size(text, back_width - 2 * CF_BACK_PAD, lv_font_get_line_height(&font_ui_24));
+	lv_obj_set_flex_flow(text, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(text, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(text, 12, 0);
+	lv_obj_set_scrollable(text, false);
+	lv_obj_set_clickable(text, false);
+	back_rotate_text(text, 0);
+	cached->image = lv_image_create(row);
+	lv_obj_set_clickable(cached->image, false);
+	lv_obj_center(cached->image);
+
 	// The running number stands in for the artwork the rows do not carry: it is
 	// what makes the list read as the back of one record rather than as a
 	// fragment of the library.
-	lv_obj_t *num = lv_label_create(row);
-	lv_obj_set_width(num, 26);
+	lv_obj_t *num = lv_label_create(text);
+	lv_obj_set_width(num, 34);
 	lv_obj_set_style_text_align(num, LV_TEXT_ALIGN_RIGHT, 0);
 	lv_obj_add_style(num, &theme_style_text_dim, 0);
-	lv_obj_set_style_text_font(num, &font_ui_18, 0);
+	lv_obj_set_style_text_font(num, &font_ui_22, 0);
 	lv_label_set_text_fmt(num, "%d", number);
 
-	lv_obj_t *label = lv_label_create(row);
+	lv_obj_t *label = lv_label_create(text);
 	lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
 	lv_obj_set_flex_grow(label, 1);
 	// One line, always. LV_LABEL_LONG_DOT wraps before it truncates, and a long
 	// title on two lines grows the row into the one under it.
-	lv_obj_set_height(label, lv_font_get_line_height(&font_ui_20));
+	lv_obj_set_height(label, lv_font_get_line_height(&font_ui_24));
 	lv_obj_set_style_text_color(label, theme()->text_primary, 0);
-	lv_obj_set_style_text_font(label, &font_ui_20, 0);
+	lv_obj_set_style_text_font(label, &font_ui_24, 0);
 	lv_label_set_text(label, name ? name : "");
 
 	// A hairline under every row but the last, drawn as a child of the row so it
 	// travels with it and needs no second pass over the list.
 	lv_obj_t *sep = lv_obj_create(row);
 	lv_obj_remove_style_all(sep);
-	lv_obj_set_size(sep, lv_pct(100), 1);
+	lv_obj_set_size(sep, 1, lv_pct(100));
 	lv_obj_set_style_bg_color(sep, theme()->text_secondary, 0);
 	lv_obj_set_style_bg_opa(sep, LV_OPA_20, 0);
 	lv_obj_set_ignore_layout(sep, true);
-	lv_obj_align(sep, LV_ALIGN_BOTTOM_MID, 0, 0);
+	lv_obj_align(sep, LV_ALIGN_RIGHT_MID, 0, 0);
 	return true;
 }
 
 static void back_close_index(void) {
+	for (int i = 0; i < back_rows_count; i++) {
+		cf_back_row_t *row = &back_rows[i];
+		back_row_release(row);
+		*row = (cf_back_row_t){0};
+	}
+	back_rows_count = 0;
+	if (back_preload_started) {
+		coverloader_cancel_album_prefetch();
+		back_preload_started = false;
+	}
+	back_cover_path[0] = '\0';
 	if (back_ix) {
 		library_index_close(back_ix);
 		back_ix = NULL;
@@ -1208,8 +1164,8 @@ static void back_close_index(void) {
 }
 
 static void back_fill(const char *album) {
-	lv_obj_clean(back_list);
 	back_close_index();
+	lv_obj_clean(back_list);
 	snprintf(back_album, sizeof(back_album), "%s", album ? album : "");
 	char shown[sizeof(back_album)];
 	library_album_title(back_album, shown, sizeof(shown));
@@ -1227,7 +1183,7 @@ static void back_fill(const char *album) {
 	track_fill_t fill = {0};
 	library_index_window(back_ix, 0, CF_BACK_ROWS, track_fill_cb, &fill);
 	back_count = library_index_count(back_ix);
-
+	back_rows_count = fill.written;
 	if (fill.artist[0]) {
 		lv_label_set_text(back_sub, fill.artist);
 	}
@@ -1243,52 +1199,113 @@ static void back_fill(const char *album) {
 		}
 	}
 
-	// How tall the card has to be, worked out once, here. A card sized to its
-	// contents would be re-measured on every frame of the turn, and re-measuring
-	// it means laying out two dozen rows again -- for a height that cannot have
-	// changed, since only the width is moving.
 	lv_obj_update_layout(back_body);
-	int height = lv_obj_get_height(back_body) + 2 * CF_BACK_PAD;
-	if (height < CF_BACK_H_MIN) {
-		height = CF_BACK_H_MIN;
-	}
-	lv_obj_set_height(back_card, height);
-	lv_obj_align(back_card, LV_ALIGN_CENTER, 0, 0);
+	int header_width = lv_obj_get_height(back_body);
+	int list_width = LV_MIN(fill.written * CF_BACK_ROW_H, LV_MIN(CF_BACK_LIST_MAX, sheet_w - 134));
+	int width = LV_MAX(CF_BACK_H_MIN, header_width + list_width + 2 * CF_BACK_PAD);
+	int left = (width - header_width - list_width) / 2;
+	lv_obj_set_width(back_card, width);
+	back_rotate_text(back_body, left + header_width / 2 - width / 2);
+	lv_obj_set_size(back_list, list_width, back_width - 2 * CF_BACK_PAD);
+	lv_obj_set_pos(back_list, left + header_width, CF_BACK_PAD);
+	lv_obj_scroll_to_x(back_list, 0, LV_ANIM_OFF);
+	lv_obj_update_layout(back_card);
+	back_cache_rows();
 }
 
-// Both halves of the turn narrow an object about its own middle, so both have
-// to move it as they resize it.
-static void card_width_cb(void *obj, int32_t v) {
-	lv_obj_set_width((lv_obj_t *)obj, v);
-	lv_obj_align((lv_obj_t *)obj, LV_ALIGN_CENTER, 0, 0);
+static void card_turn_release(void) {
+	lv_obj_set_hidden(back_turn, true);
+	lv_image_set_src(back_turn, NULL);
+	if (back_turn_snapshot) {
+		lv_draw_buf_destroy(back_turn_snapshot);
+		back_turn_snapshot = NULL;
+	}
+	if (back_turn_frame) {
+		lv_draw_buf_destroy(back_turn_frame);
+		back_turn_frame = NULL;
+	}
+}
+
+// Take one snapshot of the already sideways card for the width animation.
+static bool card_turn_prepare(void) {
+	lv_obj_set_hidden(back_card, false);
+	back_turn_snapshot = lv_snapshot_take(back_card, LV_COLOR_FORMAT_ARGB8888);
+	if (back_turn_snapshot) {
+		back_turn_frame = lv_draw_buf_create(back_turn_snapshot->header.w, back_turn_snapshot->header.h,
+											LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+	}
+	if (!back_turn_frame) {
+		card_turn_release();
+		return false;
+	}
+	return true;
+}
+
+// In panel coordinates the flip squeezes just the rows of the snapshot.
+// Complete scanlines can be copied directly, with no layer transform or
+// glyph rasterisation during the turn.
+static void card_width_cb(void *obj, int32_t width) {
+	lv_obj_t *image = obj;
+	lv_obj_set_hidden(image, width == 0);
+	if (!width) {
+		return;
+	}
+
+	const lv_draw_buf_t *src = back_turn_snapshot;
+	if (width == back_width) {
+		lv_image_set_src(image, src);
+	} else {
+		int height = LV_MAX(1, (int)src->header.h * width / back_width);
+		lv_draw_buf_t *dst = back_turn_frame;
+		uint32_t stride = src->header.stride;
+		lv_draw_buf_reshape(dst, LV_COLOR_FORMAT_ARGB8888, src->header.w, height, stride);
+		uint32_t step = ((uint32_t)src->header.h << 16) / height;
+		uint32_t row = step / 2;
+		for (int y = 0; y < height; y++, row += step) {
+			memcpy(dst->data + y * stride, src->data + (row >> 16) * stride, stride);
+		}
+		lv_image_set_src(image, dst);
+	}
+
+	lv_obj_set_x(image, (mid_x - sheet_w / 2) * (back_width - width) / back_width);
 }
 
 static void record_width_cb(void *obj, int32_t v) {
 	lv_obj_t *image = (lv_obj_t *)obj;
-	lv_image_set_scale_x(image, (uint32_t)((int64_t)LV_SCALE_NONE * v / CF_MID_W));
-	lv_obj_set_x(image, mid_x - CF_MID_W / 2);
+	// LVGL reserves zero as a special value. One is effectively edge-on.
+	lv_image_set_scale_y(image, LV_MAX(1, v));
 }
 
 static void back_grown_cb(lv_anim_t *a) {
 	(void)a;
+	card_turn_release();
+	lv_obj_set_hidden(back_card, false);
 	flipping = false;
+	if (back_cover_path[0]) {
+		player_prefetch_album_cover(back_cover_path);
+		back_preload_started = true;
+	}
 }
 
 static void record_narrowed_cb(lv_anim_t *a) {
 	(void)a;
 	lv_obj_set_hidden(slots[CF_BEFORE].image, true);
 
-	lv_obj_set_width(back_card, 0);
-	lv_obj_align(back_card, LV_ALIGN_CENTER, 0, 0);
 	lv_obj_set_hidden(back_veil, false);
 	lv_obj_move_foreground(back_veil);
+	lv_obj_move_foreground(bar_hit);
+	if (!back_turn_snapshot) {
+		back_grown_cb(NULL);
+		return;
+	}
 
 	lv_anim_t g;
 	lv_anim_init(&g);
-	lv_anim_set_var(&g, back_card);
+	lv_anim_set_var(&g, back_turn);
 	lv_anim_set_exec_cb(&g, card_width_cb);
-	lv_anim_set_values(&g, 0, CF_BACK_W);
-	lv_anim_set_duration(&g, CF_FLIP_MS);
+	lv_anim_set_values(&g, 0, back_width);
+	lv_anim_set_duration(&g, CF_BACK_TURN_MS);
+	lv_anim_set_path_cb(&g, lv_anim_path_ease_out);
 	lv_anim_set_completed_cb(&g, back_grown_cb);
 	lv_anim_start(&g);
 }
@@ -1301,12 +1318,14 @@ static void flip_open(void) {
 	flipping = true;
 	flipped = true;
 	back_fill(album->name);
+	card_turn_prepare();
+	lv_obj_set_hidden(back_card, true);
 
 	lv_anim_t a;
 	lv_anim_init(&a);
 	lv_anim_set_var(&a, slots[CF_BEFORE].image);
 	lv_anim_set_exec_cb(&a, record_width_cb);
-	lv_anim_set_values(&a, CF_MID_W, 0);
+	lv_anim_set_values(&a, CF_FRONT_SCALE, 1);
 	lv_anim_set_duration(&a, CF_FLIP_MS);
 	lv_anim_set_completed_cb(&a, record_narrowed_cb);
 	lv_anim_start(&a);
@@ -1314,7 +1333,6 @@ static void flip_open(void) {
 
 static void record_widened_cb(lv_anim_t *a) {
 	(void)a;
-	lv_image_set_scale_x(slots[CF_BEFORE].image, LV_SCALE_NONE);
 	flipping = false;
 	relayout();
 }
@@ -1322,28 +1340,33 @@ static void record_widened_cb(lv_anim_t *a) {
 static void card_shrunk_cb(lv_anim_t *a) {
 	(void)a;
 	lv_obj_set_hidden(back_veil, true);
+	lv_obj_set_hidden(back_card, true);
+	card_turn_release();
+	back_close_index();
 	lv_obj_set_hidden(slots[CF_BEFORE].image, false);
 
 	lv_anim_t a2;
 	lv_anim_init(&a2);
 	lv_anim_set_var(&a2, slots[CF_BEFORE].image);
 	lv_anim_set_exec_cb(&a2, record_width_cb);
-	lv_anim_set_values(&a2, 0, CF_MID_W);
+	lv_anim_set_values(&a2, 1, CF_FRONT_SCALE);
 	lv_anim_set_duration(&a2, CF_FLIP_MS);
 	lv_anim_set_completed_cb(&a2, record_widened_cb);
 	lv_anim_start(&a2);
 }
 
 static void flip_close(bool animate) {
-	if (!flipped) {
+	if ((!flipped && !flipping) || (animate && flipping)) {
 		return;
 	}
 	flipped = false;
-	lv_anim_delete(back_card, card_width_cb);
+	lv_anim_delete(back_turn, card_width_cb);
 	lv_anim_delete(slots[CF_BEFORE].image, record_width_cb);
 
 	if (!animate) {
 		lv_obj_set_hidden(back_veil, true);
+		lv_obj_set_hidden(back_card, true);
+		card_turn_release();
 		lv_obj_set_hidden(slots[CF_BEFORE].image, false);
 		record_widened_cb(NULL);
 		back_close_index();
@@ -1351,12 +1374,18 @@ static void flip_close(bool animate) {
 	}
 
 	flipping = true;
+	if (!card_turn_prepare()) {
+		card_shrunk_cb(NULL);
+		return;
+	}
+	lv_obj_set_hidden(back_card, true);
 	lv_anim_t a;
 	lv_anim_init(&a);
-	lv_anim_set_var(&a, back_card);
+	lv_anim_set_var(&a, back_turn);
 	lv_anim_set_exec_cb(&a, card_width_cb);
-	lv_anim_set_values(&a, lv_obj_get_width(back_card), 0);
-	lv_anim_set_duration(&a, CF_FLIP_MS);
+	lv_anim_set_values(&a, back_width, 0);
+	lv_anim_set_duration(&a, CF_BACK_TURN_MS);
+	lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
 	lv_anim_set_completed_cb(&a, card_shrunk_cb);
 	lv_anim_start(&a);
 }
@@ -1406,31 +1435,17 @@ static void buffers_free(void) {
 		slot->warp_h = -1;
 		slot->index = -1;
 		slot->settled = false;
-		slot->has_cover = false;
 	}
 
-	// The halo's map goes with them: it belongs to the sheet being up, not to
-	// the life of the process, since the player may never open this page.
-	if (glow_obj) {
-		lv_image_set_src(glow_obj, NULL);
-		lv_obj_set_hidden(glow_obj, true);
-	}
-	big_free(glow_map, (size_t)CF_GLOW_MAX_W * CF_GLOW_MAX_H);
-	glow_map = NULL;
-	glow_map_w = -1;
-	glow_map_h = -1;
 }
 
 static bool buffers_alloc(void) {
-	glow_map = big_alloc((size_t)CF_GLOW_MAX_W * CF_GLOW_MAX_H);
-	glow_map_w = -1;
-	glow_map_h = -1;
 	for (int i = 0; i < CF_SLOTS; i++) {
 		cf_slot_t *slot = &slots[i];
 		slot->warp_max_h = slot_max_height(i);
 		slot->face = big_alloc(face_bytes());
 		slot->warp = big_alloc(warp_bytes(slot));
-		if (!slot->face || !slot->warp || !glow_map) {
+		if (!slot->face || !slot->warp) {
 			buffers_free();
 			return false;
 		}
@@ -1498,8 +1513,8 @@ static bool sheet_prepare(void) {
 
 	lv_obj_set_hidden(sheet, false);
 	lv_obj_move_foreground(sheet);
-	// The clock, battery and volume belong over the sheet, not under it.
-	topbar_bring_to_front();
+	// The sheet is above the clock and battery as it reaches the top edge.
+	lv_obj_move_foreground(bar_hit);
 	return true;
 }
 
@@ -1509,7 +1524,7 @@ static void sheet_park(void) {
 	lv_anim_delete(sheet, NULL);
 	lv_anim_delete(NULL, scroll_anim_cb);
 	sheet_open = false;
-	lv_obj_set_y(sheet, sheet_h);
+	sheet_dragging = false;
 	lv_obj_set_hidden(sheet, true);
 	if (!sheet_ready) {
 		return;
@@ -1528,11 +1543,20 @@ static void sheet_park(void) {
 	window_count = 0;
 	layout_base = INT32_MIN;
 	sheet_ready = false;
+
+	lv_obj_set_y(sheet, sheet_h);
+}
+
+static void owner_unloading(lv_event_t *e) {
+	(void)e;
+	if (sheet_ready) {
+		sheet_park();
+	}
 }
 
 static void sheet_anim_y_cb(void *obj, int32_t v) { lv_obj_set_y((lv_obj_t *)obj, v); }
 
-static void sheet_parked_cb(lv_anim_t *a) {
+static void sheet_slide_done(lv_anim_t *a) {
 	(void)a;
 	if (!sheet_open) {
 		sheet_park();
@@ -1543,24 +1567,21 @@ static void sheet_slide_to(int y, bool animate) {
 	lv_anim_delete(sheet, sheet_anim_y_cb);
 	if (!animate) {
 		lv_obj_set_y(sheet, y);
-		if (!sheet_open) {
-			sheet_park();
-		}
+		sheet_slide_done(NULL);
 		return;
 	}
 	lv_anim_t a;
 	lv_anim_init(&a);
 	lv_anim_set_var(&a, sheet);
 	lv_anim_set_exec_cb(&a, sheet_anim_y_cb);
-	lv_anim_set_values(&a, lv_obj_get_y(sheet), y);
+	lv_anim_set_values(&a, lv_obj_get_y_aligned(sheet), y);
 	lv_anim_set_duration(&a, CF_SHEET_MS);
 	lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-	lv_anim_set_completed_cb(&a, sheet_parked_cb);
+	lv_anim_set_completed_cb(&a, sheet_slide_done);
 	lv_anim_start(&a);
 }
 
 static int drag_from_y;
-static bool sheet_dragging;
 
 static bool sheet_drag_begin(void) {
 	if (sheet_dragging) {
@@ -1598,7 +1619,7 @@ static void sheet_drag_end(void) {
 
 	// A quarter of the travel decides it, in whichever direction the gesture
 	// started: the same point of no return as the control centre.
-	int y = lv_obj_get_y(sheet);
+	int y = lv_obj_get_y_aligned(sheet);
 	int travel = y - drag_from_y;
 	bool open = drag_from_y == 0 ? travel < sheet_h / 4 : travel < -sheet_h / 4;
 
@@ -1622,125 +1643,147 @@ void coverflow_open(void) {
 // the gesture on the column
 // ---------------------------------------------------------------------------
 
+static int32_t fling_target(int32_t velocity) {
+	int64_t coast = (int64_t)velocity * CF_FLING_MS / CF_STEP_PX;
+	int32_t limit = CF_FLING_MAX_PLACES * CF_ONE;
+	int64_t target = scroll + LV_CLAMP(-limit, coast, limit);
+	target = LV_CLAMP(0, target, scroll_max);
+	return (int32_t)(((target + CF_ONE / 2) >> 16) << 16);
+}
+
+typedef struct {
+	lv_point_t start;
+	int32_t scroll_at_press;
+	int last_axis;
+	uint32_t last_motion_at;
+	int32_t velocity; // 16.16 pixels per millisecond
+	bool tracking;
+	bool engaged;
+} cf_drag_t;
+
+static void sample_motion(cf_drag_t *drag, int axis, uint32_t now) {
+	int distance = axis - drag->last_axis;
+	if (!distance) {
+		return;
+	}
+	uint32_t elapsed = now - drag->last_motion_at;
+	bool reversing = drag->velocity && ((distance < 0) != (drag->velocity < 0));
+	// A tiny wobble at lift should not replace the direction of a fast swipe.
+	if (reversing && abs(distance) <= 2 && elapsed < CF_FLING_GRACE_MS) {
+		return;
+	}
+	// Give hardware events that arrive in one batch a reasonable interval.
+	int32_t sample = (int32_t)((int64_t)distance * CF_ONE / LV_MAX(8u, elapsed));
+	if (!drag->velocity || elapsed >= CF_FLING_STOP_MS || reversing) {
+		drag->velocity = sample;
+	} else {
+		drag->velocity += (sample - drag->velocity) / 4;
+	}
+	drag->last_axis = axis;
+	drag->last_motion_at = now;
+}
+
+static int32_t release_velocity(const cf_drag_t *drag, uint32_t now) {
+	uint32_t idle = now - drag->last_motion_at;
+	if (idle <= CF_FLING_GRACE_MS) {
+		return drag->velocity;
+	}
+	if (idle >= CF_FLING_STOP_MS) {
+		return 0;
+	}
+	return (int32_t)((int64_t)drag->velocity * (CF_FLING_STOP_MS - idle) /
+					 (CF_FLING_STOP_MS - CF_FLING_GRACE_MS));
+}
+
+static int32_t coast_path(const lv_anim_t *a) {
+	// A quadratic ease-out has zero speed at the final album and continues
+	// moving through the slow tail of a long throw.
+	int64_t remain = (int64_t)(a->duration - a->act_time) * CF_ONE / a->duration;
+	return a->end_value + (int32_t)(((int64_t)(a->start_value - a->end_value) *
+									remain * remain) / ((int64_t)CF_ONE * CF_ONE));
+}
+
+static void settle_scroll(int32_t velocity) {
+	int32_t target = fling_target(velocity);
+	int32_t travel = abs(target - scroll);
+	if (!travel) {
+		scroll_idle();
+		return;
+	}
+
+	lv_anim_t a;
+	lv_anim_init(&a);
+	lv_anim_set_var(&a, &scroll);
+	lv_anim_set_exec_cb(&a, scroll_anim_cb);
+	lv_anim_set_values(&a, scroll, target);
+	lv_anim_set_duration(&a, CF_SETTLE_MS + (uint32_t)(((int64_t)travel * 68) >> 16));
+	lv_anim_set_path_cb(&a, coast_path);
+	lv_anim_set_completed_cb(&a, scroll_anim_done_cb);
+	lv_anim_start(&a);
+}
+
 static void column_drag_cb(lv_event_t *e) {
-	static lv_point_t start;
-	static int32_t start_scroll;
-	static int32_t last_y;
-	static uint32_t last_tick;
-	static int32_t velocity; // 16.16 pixels per millisecond
-	static bool tracking;
-	static bool engaged;
+	static cf_drag_t drag;
 
 	lv_indev_t *indev = lv_indev_active();
 	if (!indev) {
 		return;
 	}
 	lv_event_code_t code = lv_event_get_code(e);
+	lv_point_t point;
+	lv_indev_get_point(indev, &point);
+	uint32_t now = lv_tick_get();
 
 	if (code == LV_EVENT_PRESSED) {
-		lv_indev_get_point(indev, &start);
-		lv_anim_delete(NULL, scroll_anim_cb); // a finger on the column stops a throw
-		start_scroll = scroll;
-		last_y = start.y;
-		last_tick = lv_tick_get();
-		velocity = 0;
-		tracking = album_count > 0 && !flipped && !flipping;
-		engaged = false;
+		lv_anim_delete(NULL, scroll_anim_cb);
+		drag = (cf_drag_t){
+			.start = point,
+			.scroll_at_press = scroll,
+			.last_axis = point.y,
+			.last_motion_at = now,
+			.tracking = album_count > 0 && !flipped && !flipping,
+		};
 		return;
 	}
-	if (!tracking) {
+	if (!drag.tracking) {
 		return;
 	}
-
-	lv_point_t p;
-	lv_indev_get_point(indev, &p);
-	int dy = p.y - start.y;
-
-	if (code == LV_EVENT_PRESSING) {
-		if (!engaged) {
-			int adx = p.x - start.x;
-			adx = adx < 0 ? -adx : adx;
-			int ady = dy < 0 ? -dy : dy;
-			if (ady < CF_DRAG_COMMIT_PX || ady <= adx) {
-				return;
-			}
-			engaged = true;
-			// The travel that armed the drag is not thrown away, but it must not
-			// jump the column either: the position it started from is moved up to
-			// meet the finger.
-			start_scroll = scroll + (int32_t)(((int64_t)dy << 16) / CF_STEP_PX);
-		}
-
-		uint32_t now = lv_tick_get();
-		uint32_t elapsed = now - last_tick;
-		if (elapsed > 0) {
-			// Smoothed over the last few reads: one stray sample at the lift
-			// would otherwise decide the whole throw.
-			int32_t sample = (int32_t)((((int64_t)(p.y - last_y)) << 16) / (int32_t)elapsed);
-			velocity += (sample - velocity) / 2;
-			last_y = p.y;
-			last_tick = now;
-		}
-
-		scroll_set(start_scroll - (int32_t)(((int64_t)dy << 16) / CF_STEP_PX));
+	if (code == LV_EVENT_PRESS_LOST) {
+		drag.tracking = false;
+		settle_scroll(0);
 		return;
 	}
 
-	if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-		tracking = false;
-		if (!engaged) {
-			// It never moved: a tap. On the middle record that turns it round.
-			if (code == LV_EVENT_RELEASED && !player_sheet_drag_active() && !switcher_back_drag_active()) {
-				lv_area_t middle;
-				lv_obj_get_coords(slots[CF_BEFORE].image, &middle);
-				if (p.x >= middle.x1 && p.x <= middle.x2 && p.y >= middle.y1 && p.y <= middle.y2) {
-					flip_open();
-				}
-			}
+	int along = point.y - drag.start.y;
+	int across = point.x - drag.start.x;
+	if (!drag.engaged && abs(along) >= CF_DRAG_COMMIT_PX && abs(along) > abs(across)) {
+		drag.engaged = true;
+	}
+	if (drag.engaged) {
+		sample_motion(&drag, point.y, now);
+		scroll_set(drag.scroll_at_press + (int64_t)along * CF_ONE / CF_STEP_PX);
+	}
+
+	if (code != LV_EVENT_RELEASED) {
+		return;
+	}
+	drag.tracking = false;
+	if (!drag.engaged && abs(across) < CF_DRAG_COMMIT_PX &&
+		!player_sheet_drag_active() && !switcher_back_drag_active()) {
+		lv_area_t middle;
+		int nearest = CF_BEFORE + centre - (scroll >> 16);
+		lv_obj_t *front = slots[nearest].image;
+		lv_obj_get_coords(front, &middle);
+		int scale = (int)lv_image_get_scale_y(front) - LV_SCALE_NONE;
+		lv_area_increase(&middle, (lv_area_get_width(&middle) * scale) / (2 * LV_SCALE_NONE),
+						 (lv_area_get_height(&middle) * scale) / (2 * LV_SCALE_NONE));
+		if (point.x >= middle.x1 && point.x <= middle.x2 && point.y >= middle.y1 && point.y <= middle.y2) {
+			scroll_set(centre * CF_ONE);
+			flip_open();
 			return;
 		}
-		engaged = false;
-
-		if (lv_tick_elaps(last_tick) > 80) {
-			velocity = 0; // the finger stopped before it lifted
-		}
-		int32_t coast = (int32_t)(((int64_t)velocity * CF_FLING_MS) / CF_STEP_PX);
-		int32_t limit = CF_FLING_MAX_PLACES * CF_ONE;
-		if (coast > limit) {
-			coast = limit;
-		}
-		if (coast < -limit) {
-			coast = -limit;
-		}
-		int32_t target = scroll - coast;
-		int32_t rounded = ((target + CF_ONE / 2) >> 16) << 16;
-		if (rounded < 0) {
-			rounded = 0;
-		}
-		if (rounded > scroll_max) {
-			rounded = scroll_max;
-		}
-
-		int32_t travel = rounded > scroll ? rounded - scroll : scroll - rounded;
-		if (travel == 0) {
-			scroll_idle();
-			return;
-		}
-		uint32_t ms = CF_SETTLE_MS + (uint32_t)((travel * 40) >> 16);
-		if (ms > 700) {
-			ms = 700;
-		}
-
-		lv_anim_t a;
-		lv_anim_init(&a);
-		lv_anim_set_var(&a, &scroll);
-		lv_anim_set_exec_cb(&a, scroll_anim_cb);
-		lv_anim_set_values(&a, scroll, rounded);
-		lv_anim_set_duration(&a, ms);
-		lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-		lv_anim_set_completed_cb(&a, scroll_anim_done_cb);
-		lv_anim_start(&a);
 	}
+	settle_scroll(drag.engaged ? release_velocity(&drag, now) : 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1924,17 +1967,18 @@ void coverflow_attach_edge(lv_obj_t *grid, gui_config_t *cfg) {
 
 // The theme changed under the page.
 //
-// The title's colour is set on the object rather than through a style, so it
-// does not follow on its own and would leave the album name white on white in
-// the light theme. The records are worse than that -- the card is PAINTED into
-// every face, so a theme change leaves six squares carrying the old colour.
-// They are
-// thrown away and asked for again, which is a handful of reads from the
-// thumbnail database and happens when somebody changes the theme, not while
-// anything is moving.
+// The placeholders carry the old card color in their pixels, so a palette
+// change repaints the cached faces as well as the title.
 static void refresh_theme(void) {
-	if (title_label) {
-		lv_obj_set_style_text_color(title_label, theme()->text_primary, 0);
+	lv_obj_set_style_text_color(title_label, theme()->text_primary, 0);
+	lv_obj_set_style_bg_color(bar_grip, theme()->text_primary, 0);
+	for (int i = 0; i < back_rows_count; i++) {
+		cf_back_row_t *row = &back_rows[i];
+		back_row_release(row);
+		lv_obj_set_style_text_color(lv_obj_get_child(row->text, 1), theme()->text_primary, 0);
+	}
+	if (back_rows_count) {
+		back_cache_rows();
 	}
 	if (!sheet_ready) {
 		return;
@@ -1953,9 +1997,33 @@ static void refresh_theme(void) {
 	lv_timer_resume(poll_timer);
 }
 
+static void sheet_layout(void) {
+	int artwork_margin = 46;
+	int viewport_h = sheet_h - 2 * artwork_margin;
+	lv_obj_set_size(viewport, sheet_w * 74 / 100, viewport_h);
+	lv_obj_set_pos(viewport, 0, artwork_margin);
+	mid_x = sheet_w * 38 / 100;
+	mid_y = viewport_h / 2;
+	pitch_far = LV_CLAMP(30, (mid_y - CF_PITCH_NEAR - CF_LEAN_H / 2 - 6) / (CF_BEFORE - 1), CF_PITCH_FAR_MAX);
+
+	// In the sideways view this sits below the centered sleeve, with the
+	// name above the artist. The grabber and the sheet keep their own axes.
+	lv_obj_set_width(caption, viewport_h);
+	lv_obj_align(caption, LV_ALIGN_CENTER, sheet_w * 31 / 100, 0);
+	lv_obj_set_style_transform_pivot_x(caption, lv_pct(50), 0);
+	lv_obj_set_style_transform_pivot_y(caption, lv_pct(50), 0);
+	lv_obj_set_style_transform_rotation(caption, -900, 0);
+	lv_obj_set_style_text_align(title_label, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_style_text_align(artist_label, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_style_max_height(title_label, lv_font_get_line_height(&font_ui_24_bold), 0);
+	lv_obj_set_style_max_height(artist_label, lv_font_get_line_height(&font_ui_18), 0);
+}
+
 void coverflow_init(gui_config_t *cfg) {
 	log_timing = getenv("SONIX_COVERFLOW_TIMING") != NULL;
+	sheet_w = cfg->screen_width;
 	sheet_h = cfg->screen_height;
+	back_width = LV_MIN(CF_BACK_W_MAX, sheet_h - 96);
 
 	sheet = lv_obj_create(lv_layer_top());
 	lv_obj_remove_style_all(sheet);
@@ -1967,63 +2035,41 @@ void coverflow_init(gui_config_t *cfg) {
 	// The sheet covers the page underneath: a press that lands on it must not
 	// reach through to whatever it is covering.
 	lv_obj_set_clickable(sheet, true);
+	lv_obj_set_press_lock(sheet, true);
+	lv_obj_add_event_cb(sheet, column_drag_cb, LV_EVENT_PRESSED, NULL);
+	lv_obj_add_event_cb(sheet, column_drag_cb, LV_EVENT_PRESSING, NULL);
+	lv_obj_add_event_cb(sheet, column_drag_cb, LV_EVENT_RELEASED, NULL);
+	lv_obj_add_event_cb(sheet, column_drag_cb, LV_EVENT_PRESS_LOST, NULL);
 
-	// The grip. It sits just under the status bar, above everything, and the
-	// column is not allowed to reach it.
+	// The grip stays at the top edge, ahead of the artwork.
 	bar_hit = lv_obj_create(sheet);
 	lv_obj_remove_style_all(bar_hit);
 	lv_obj_set_size(bar_hit, CF_BAR_HIT_W, CF_BAR_HIT_H);
-	lv_obj_align(bar_hit, LV_ALIGN_TOP_MID, 0, cfg->top_bar_height + CF_BAR_TOP);
+	lv_obj_align(bar_hit, LV_ALIGN_TOP_MID, 0, 0);
 	lv_obj_set_scrollable(bar_hit, false);
 	lv_obj_set_clickable(bar_hit, true);
+	lv_obj_set_press_lock(bar_hit, true);
 	lv_obj_add_event_cb(bar_hit, bar_drag_cb, LV_EVENT_PRESSED, NULL);
 	lv_obj_add_event_cb(bar_hit, bar_drag_cb, LV_EVENT_PRESSING, NULL);
 	lv_obj_add_event_cb(bar_hit, bar_drag_cb, LV_EVENT_RELEASED, NULL);
 	lv_obj_add_event_cb(bar_hit, bar_drag_cb, LV_EVENT_PRESS_LOST, NULL);
 
-	lv_obj_t *bar = lv_image_create(bar_hit);
-	lv_image_set_src(bar, &icon_control_center_line);
-	lv_obj_add_style(bar, &theme_style_icon, 0);
-	lv_obj_set_style_image_opa(bar, LV_OPA_60, 0);
-	lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 0);
+	bar_grip = lv_obj_create(bar_hit);
+	lv_obj_remove_style_all(bar_grip);
+	lv_obj_set_size(bar_grip, 40, 6);
+	lv_obj_set_style_radius(bar_grip, LV_RADIUS_CIRCLE, 0);
+	lv_obj_set_style_bg_opa(bar_grip, LV_OPA_60, 0);
+	lv_obj_set_clickable(bar_grip, false);
+	lv_obj_set_scrollable(bar_grip, false);
+	lv_obj_align(bar_grip, LV_ALIGN_TOP_MID, 0, 4);
 
 	// Everything that scrolls lives in here and is clipped to it, which is how a
 	// record on its way past the top edge stops at the grip instead of sliding
 	// over it.
-	int top = cfg->top_bar_height + CF_BAR_TOP + CF_BAR_HIT_H;
-	int bottom = 74; // the album name below the crate
-	int height = cfg->screen_height - top - bottom;
 	viewport = lv_obj_create(sheet);
 	lv_obj_remove_style_all(viewport);
-	lv_obj_set_size(viewport, cfg->screen_width, height);
-	lv_obj_set_pos(viewport, 0, top);
 	lv_obj_set_scrollable(viewport, false);
-	lv_obj_set_clickable(viewport, true);
-	lv_obj_add_event_cb(viewport, column_drag_cb, LV_EVENT_PRESSED, NULL);
-	lv_obj_add_event_cb(viewport, column_drag_cb, LV_EVENT_PRESSING, NULL);
-	lv_obj_add_event_cb(viewport, column_drag_cb, LV_EVENT_RELEASED, NULL);
-	lv_obj_add_event_cb(viewport, column_drag_cb, LV_EVENT_PRESS_LOST, NULL);
-
-	mid_x = cfg->screen_width / 2;
-	// From the numbers, not from the object: a size just set is not a size LVGL
-	// has laid out yet, so asking for it here returns zero.
-	mid_y = height / 2;
-
-	// The light. Created before the records, so it stays behind all six of them:
-	// the part of the halo that falls inside the sleeve has to be covered by the
-	// sleeve, or the picture would sit in a coloured fog. Painted and placed per
-	// frame in place_glow().
-	//
-	// An image and not a plain object, and that is not only about how it is
-	// drawn. A plain object is clickable the moment it is made, and this one
-	// covers the middle of the record, so it would swallow every press landing
-	// on the sleeve: the record could not be tapped to turn it over and a drag
-	// beginning on it would move nothing. An image is not clickable, so the
-	// press reaches the column underneath.
-	// The map itself is not made here: it belongs to the sheet being up, and
-	// buffers_alloc() asks for it along with the faces.
-	glow_obj = lv_image_create(viewport);
-	lv_obj_set_hidden(glow_obj, true);
+	lv_obj_set_clickable(viewport, false);
 
 	for (int i = 0; i < CF_SLOTS; i++) {
 		cf_slot_t *slot = &slots[i];
@@ -2032,34 +2078,28 @@ void coverflow_init(gui_config_t *cfg) {
 		slot->image = lv_image_create(viewport);
 		slot->opacity = LV_OPA_COVER;
 		lv_obj_set_style_image_opa(slot->image, slot->opacity, 0);
-		lv_obj_set_event_bubble(slot->image, true);
+		lv_obj_set_clickable(slot->image, false);
+		lv_image_set_pivot(slot->image, lv_pct(50), lv_pct(50));
 		lv_obj_set_hidden(slot->image, true);
 	}
 
-	// Nearest last, so the middle record sits on top of the pile and the ones
-	// beside it tuck behind it. Set once: a place never changes its distance
-	// from the middle, so re-stacking them on every frame of a drag would be six
-	// invalidations a frame for an order that cannot have changed.
-	for (int away = CF_SLOTS; away >= 0; away--) {
-		for (int i = 0; i < CF_SLOTS; i++) {
-			int dist = i - CF_BEFORE;
-			if ((dist < 0 ? -dist : dist) == away) {
-				lv_obj_move_foreground(slots[i].image);
-			}
-		}
-	}
+	caption = lv_obj_create(sheet);
+	lv_obj_remove_style_all(caption);
+	lv_obj_set_height(caption, LV_SIZE_CONTENT);
+	lv_obj_set_scrollable(caption, false);
+	lv_obj_set_clickable(caption, false);
+	lv_obj_set_flex_flow(caption, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(caption, 7, 0);
 
-	// One line, and it travels when the name outgrows it -- the same scrolling
-	// label the player, the control centre and the screensaver use, faded at the
-	// edge rather than cut off. An album called "Agaetis byrjun" fits; one
-	// called "The Rise and Fall of Ziggy Stardust and the Spiders from Mars"
-	// does not, and a row of dots is a worse answer than reading it.
-	title_label = lv_label_create(sheet);
-	lv_obj_set_width(title_label, cfg->screen_width - 2 * cfg->padding);
-	lv_obj_set_style_text_align(title_label, LV_TEXT_ALIGN_CENTER, 0);
-	lv_obj_set_style_text_font(title_label, &font_ui_24, 0);
-	scrolltext_apply(title_label);
-	lv_obj_align(title_label, LV_ALIGN_BOTTOM_MID, 0, -34);
+	title_label = lv_label_create(caption);
+	lv_obj_set_width(title_label, lv_pct(100));
+	lv_obj_set_style_text_font(title_label, &font_ui_24_bold, 0);
+	lv_label_set_long_mode(title_label, LV_LABEL_LONG_DOT);
+	artist_label = lv_label_create(caption);
+	lv_obj_set_width(artist_label, lv_pct(100));
+	lv_obj_set_style_text_font(artist_label, &font_ui_18, 0);
+	lv_obj_add_style(artist_label, &theme_style_text_dim, 0);
+	lv_label_set_long_mode(artist_label, LV_LABEL_LONG_DOT);
 
 	empty_label = lv_label_create(sheet);
 	lv_label_set_long_mode(empty_label, LV_LABEL_LONG_WRAP);
@@ -2084,7 +2124,7 @@ void coverflow_init(gui_config_t *cfg) {
 
 	back_card = lv_obj_create(back_veil);
 	lv_obj_add_style(back_card, &theme_style_card, 0);
-	lv_obj_set_size(back_card, CF_BACK_W, CF_BACK_H_MIN);
+	lv_obj_set_size(back_card, CF_BACK_H_MIN, back_width);
 	lv_obj_set_style_radius(back_card, CF_BACK_RADIUS, 0);
 	// theme_style_card sets three colours and nothing else, so what LVGL's own
 	// default put on the object -- a two-pixel border, a five-pixel radius, an
@@ -2093,21 +2133,22 @@ void coverflow_init(gui_config_t *cfg) {
 	lv_obj_set_style_outline_width(back_card, 0, 0);
 	lv_obj_set_style_shadow_width(back_card, 0, 0);
 	lv_obj_set_style_pad_all(back_card, 0, 0);
-	lv_obj_align(back_card, LV_ALIGN_CENTER, 0, 0);
+	lv_obj_center(back_card);
 	lv_obj_set_scrollable(back_card, false);
 	// A tap on the card is not a tap on the veil: the list under it is scrolled
 	// with a finger, and every scroll would otherwise close the card.
 	lv_obj_set_event_bubble(back_card, false);
 	lv_obj_set_clickable(back_card, true);
 
-	// What is printed on the back, at a width that never changes. The card
-	// narrows over it and clips it, which is what turning looks like from the
-	// front -- and it means the turn does not re-flow the text: with the
-	// contents sized to the card, every frame of it re-wrapped the album title
-	// and re-laid out twenty-odd rows underneath.
+	back_turn = lv_image_create(back_veil);
+	lv_obj_center(back_turn);
+	lv_obj_set_hidden(back_turn, true);
+	lv_obj_set_clickable(back_turn, false);
+
+	// The live track list keeps its full layout while the snapshot animates.
 	back_body = lv_obj_create(back_card);
 	lv_obj_remove_style_all(back_body);
-	lv_obj_set_width(back_body, CF_BACK_BODY_W);
+	lv_obj_set_width(back_body, back_width - 2 * CF_BACK_PAD);
 	lv_obj_set_height(back_body, LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(back_body, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(back_body, 0, 0);
@@ -2124,26 +2165,23 @@ void coverflow_init(gui_config_t *cfg) {
 	lv_label_set_long_mode(back_title, LV_LABEL_LONG_DOT);
 	lv_obj_set_width(back_title, lv_pct(100));
 	lv_obj_add_style(back_title, &theme_style_text, 0);
-	lv_obj_set_style_text_font(back_title, &font_ui_24_bold, 0);
+	lv_obj_set_style_text_font(back_title, &font_ui_28, 0);
 
 	back_sub = lv_label_create(back_body);
 	lv_label_set_long_mode(back_sub, LV_LABEL_LONG_DOT);
 	lv_obj_set_width(back_sub, lv_pct(100));
 	lv_obj_add_style(back_sub, &theme_style_text_dim, 0);
-	lv_obj_set_style_text_font(back_sub, &font_ui_18, 0);
+	lv_obj_set_style_text_font(back_sub, &font_ui_22, 0);
 	lv_obj_set_style_pad_top(back_sub, 2, 0);
 	lv_obj_set_style_pad_bottom(back_sub, 12, 0);
 
-	back_list = lv_obj_create(back_body);
+	// The list moves along the panel X axis, which is vertical when held sideways.
+	back_list = lv_obj_create(back_card);
 	lv_obj_remove_style_all(back_list);
-	lv_obj_set_width(back_list, lv_pct(100));
-	lv_obj_set_height(back_list, LV_SIZE_CONTENT);
-	// Short records make a short card; long ones stop here and scroll.
-	lv_obj_set_style_max_height(back_list, CF_BACK_LIST_MAX, 0);
-	lv_obj_set_flex_flow(back_list, LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(back_list, 0, 0);
-	lv_obj_set_scroll_dir(back_list, LV_DIR_VER);
+	lv_obj_set_flex_flow(back_list, LV_FLEX_FLOW_ROW);
+	lv_obj_set_scroll_dir(back_list, LV_DIR_HOR);
 	lv_obj_set_scrollbar_mode(back_list, LV_SCROLLBAR_MODE_OFF);
+	lv_obj_add_event_cb(back_list, back_list_scroll_cb, LV_EVENT_SCROLL, NULL);
 
 	// One frame, not a couple of hundred milliseconds: while the column is
 	// being scrolled this is what decides how long a record entering from an
@@ -2155,6 +2193,8 @@ void coverflow_init(gui_config_t *cfg) {
 
 	refresh_theme();
 	theme_register_refresh(refresh_theme);
+	sheet_layout();
+	lv_display_add_event_cb(lv_obj_get_display(sheet), owner_unloading, LV_EVENT_SCREEN_UNLOAD_START, NULL);
 
 	coverloader_start();
 }

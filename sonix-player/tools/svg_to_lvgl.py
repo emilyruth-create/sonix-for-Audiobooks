@@ -446,6 +446,9 @@ COLOR_ICONS = [
     ("ebook.png", "menu_books", SECTION_ICON_SIZE),
     ("file-explorer.png", "menu_file_explorer", SECTION_ICON_SIZE),
     ("metronome.png", "menu_metronome", SECTION_ICON_SIZE),
+    ("coverflow.svg", "menu_coverflow", SECTION_ICON_SIZE),
+    ("stopwatch.svg", "menu_stopwatch", SECTION_ICON_SIZE),
+    ("ipod.svg", "menu_ipod", SECTION_ICON_SIZE),
 
     # The service badges in the player's top right corner, where the radio puts
     # its LIVE mark. They sit over the cover art, so these are the outlined

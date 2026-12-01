@@ -137,6 +137,8 @@ bool cover_blur_copy(const cover_image_t *src, cover_image_t *out);
 // behind the whole screen in the arrangements whose own blurred copy only
 // covers the controls. The caller owns `out` and must cover_free() it.
 bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image_t *out);
+// A lightly softened paper print with die-cut corners. A NULL source gives plain paper.
+bool cover_cassette_label(const cover_image_t *src, int w, int h, bool blur, cover_image_t *out);
 
 // Small blurred artwork for the sleeve while Now Playing loads the full cover.
 bool cover_blurred_preview(const cover_image_t *src, int cover_w, int cover_h, cover_image_t *out);

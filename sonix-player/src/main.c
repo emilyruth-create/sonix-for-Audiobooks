@@ -1244,7 +1244,17 @@ static bool host_rotated;
 bool display_rotation_supported(void) { return false; }
 bool display_get_rotated(void) { return host_rotated; }
 void display_set_rotated(bool rotated) { host_rotated = rotated; }
-void display_set_visualiser_presentation(bool enabled) { (void)enabled; }
+bool display_set_presentation(bool enabled, bool landscape) {
+	static bool landscape_active;
+	(void)enabled;
+	if (landscape != landscape_active) {
+		int w = lv_display_get_horizontal_resolution(host_display);
+		int h = lv_display_get_vertical_resolution(host_display);
+		lv_display_set_resolution(host_display, h, w);
+		landscape_active = landscape;
+	}
+	return true;
+}
 
 // The touch panel on the simulator is the mouse inside the SDL window: there
 // is no evdev node to hand over, and nothing to switch off.
@@ -1329,13 +1339,15 @@ static struct fb_var_screeninfo fb_var;
 // current frame, and the code below keeps its own record of what each
 // framebuffer page is still missing.
 //
-// The touch panel is turned with it, by inverting the evdev calibration.
+// The cassette uses the same staging page with landscape dimensions. LVGL
+// maps the touch points, while the flush rotates only the dirty rectangle.
 // ---------------------------------------------------------------------------
 
 static lv_display_t *fb_display;   // the page-flipping display, NULL on the fallback
 static lv_indev_t *fb_touch;	   // so the calibration can be flipped with the screen
 static bool fb_rotated;
 static bool fb_visualiser;
+static bool fb_landscape;
 static uint8_t *staging_page;
 static uint32_t fb_visualiser_flip_at;
 
@@ -1383,8 +1395,8 @@ static void area_merge(lv_area_t *into, const lv_area_t *add) {
 static void area_set_full(lv_area_t *a) {
 	a->x1 = 0;
 	a->y1 = 0;
-	a->x2 = (int32_t)fb_var.xres - 1;
-	a->y2 = (int32_t)fb_var.yres - 1;
+	a->x2 = lv_display_get_horizontal_resolution(fb_display) - 1;
+	a->y2 = lv_display_get_vertical_resolution(fb_display) - 1;
 }
 
 // Copies one dirty rectangle into `dst` (a whole framebuffer page) rotated by
@@ -1408,6 +1420,17 @@ static void blit_rotated_180(uint16_t *dst, const uint16_t *src, const lv_area_t
 static void blit_staged(uint8_t *dst, const uint8_t *src, const lv_area_t *area) {
 	int32_t width = (int32_t)fb_var.xres;
 	int32_t height = (int32_t)fb_var.yres;
+	if (fb_landscape) {
+		lv_area_t physical = *area;
+		lv_display_rotate_area(fb_display, &physical);
+		const size_t src_stride = (size_t)height * sizeof(uint16_t);
+		const size_t dst_stride = (size_t)width * sizeof(uint16_t);
+		lv_draw_rotate(src + area->y1 * src_stride + area->x1 * sizeof(uint16_t),
+					   dst + physical.y1 * dst_stride + physical.x1 * sizeof(uint16_t),
+					   lv_area_get_width(area), lv_area_get_height(area), src_stride, dst_stride,
+					   lv_display_get_rotation(fb_display), LV_COLOR_FORMAT_RGB565);
+		return;
+	}
 	if (fb_rotated) {
 		blit_rotated_180((uint16_t *)dst, (const uint16_t *)src, area, width, height);
 		return;
@@ -1452,7 +1475,7 @@ static void fb_bind_direct_buffers(lv_display_t *disp) {
 }
 
 static void fb_pan_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
-	bool staged = fb_rotated || fb_visualiser;
+	bool staged = fb_rotated || fb_visualiser || fb_landscape;
 	if (staged) {
 		area_merge(&staged_frame_dirty, area);
 	}
@@ -1683,21 +1706,37 @@ void display_wake_end(lv_display_t *disp) {
 // The current LVGL event can still refer to the previous draw buffer.
 static void free_staging_page_cb(void *unused) {
 	(void)unused;
-	if (!fb_rotated && !fb_visualiser) {
+	if (!fb_rotated && !fb_visualiser && !fb_landscape) {
 		free(staging_page);
 		staging_page = NULL;
 	}
 }
 
-static bool fb_configure_buffers(bool rotated, bool visualiser) {
-	if (rotated || visualiser) {
+static bool fb_configure_buffers(bool rotated, bool visualiser, bool landscape) {
+	bool staged = rotated || visualiser || landscape;
+	if (staged && !staging_page) {
+		staging_page = malloc(fb_page_size);
 		if (!staging_page) {
-			staging_page = malloc(fb_page_size);
-			if (!staging_page) {
-				fprintf(stderr, "fb: cannot allocate staging page (%zu bytes)\n", fb_page_size);
-				return false;
-			}
+			fprintf(stderr, "fb: cannot allocate staging page (%zu bytes)\n", fb_page_size);
+			return false;
 		}
+	}
+	lv_display_rotation_t rotation = landscape ? (rotated ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_90)
+											   : LV_DISPLAY_ROTATION_0;
+	if (lv_display_get_rotation(fb_display) != rotation) {
+		lv_display_set_rotation(fb_display, rotation);
+	}
+	// Portrait's legacy 180° path inverts the raw input. In landscape LVGL
+	// maps the physical touch point according to the same rotation as the blit.
+	if (fb_touch && ((rotated && !landscape) != (fb_rotated && !fb_landscape))) {
+		int w = (int)fb_var.xres - 1, h = (int)fb_var.yres - 1;
+		if (rotated && !landscape) {
+			lv_evdev_set_calibration(fb_touch, w, h, 0, 0);
+		} else {
+			lv_evdev_set_calibration(fb_touch, 0, 0, w, h);
+		}
+	}
+	if (staged) {
 		area_clear(&staged_frame_dirty);
 		area_set_full(&staged_page_pending[0]);
 		area_set_full(&staged_page_pending[1]);
@@ -1708,6 +1747,7 @@ static bool fb_configure_buffers(bool rotated, bool visualiser) {
 	}
 	fb_rotated = rotated;
 	fb_visualiser = visualiser;
+	fb_landscape = landscape;
 
 	lv_obj_invalidate(lv_screen_active());
 	lv_obj_invalidate(lv_layer_top());
@@ -1715,13 +1755,25 @@ static bool fb_configure_buffers(bool rotated, bool visualiser) {
 	return true;
 }
 
-void display_set_visualiser_presentation(bool enabled) {
+bool display_set_presentation(bool enabled, bool landscape) {
 	if (!fb_display) {
-		return;
+		lv_display_t *disp = lv_display_get_default();
+		lv_display_rotation_t rotation = landscape ? LV_DISPLAY_ROTATION_90 : LV_DISPLAY_ROTATION_0;
+		if (disp && lv_display_get_rotation(disp) != rotation) {
+			lv_display_set_rotation(disp, rotation); // fbdev already rotates its flushes
+		}
+		return disp != NULL;
 	}
-	if (fb_visualiser != enabled && fb_configure_buffers(fb_rotated, enabled) && enabled) {
-		fb_visualiser_flip_at = lv_tick_get();
+	if (fb_visualiser == enabled && fb_landscape == landscape) {
+		return true;
 	}
+	if (!fb_configure_buffers(fb_rotated, enabled, landscape)) {
+		return false;
+	}
+	if (enabled) {
+		fb_visualiser_flip_at = lv_tick_get() - FB_VISUALISER_RETIRE_MS;
+	}
+	return true;
 }
 
 bool display_rotation_supported(void) { return fb_display != NULL; }
@@ -1750,18 +1802,8 @@ void display_set_rotated(bool rotated) {
 		return;
 	}
 
-	if (!fb_configure_buffers(rotated, fb_visualiser)) {
+	if (!fb_configure_buffers(rotated, fb_visualiser, fb_landscape)) {
 		return;
-	}
-
-	// The touch panel turns with the picture: an inverted calibration maps
-	// the top-left corner of the glass to the bottom-right of the screen.
-	if (fb_touch) {
-		if (fb_rotated) {
-			lv_evdev_set_calibration(fb_touch, (int)fb_var.xres - 1, (int)fb_var.yres - 1, 0, 0);
-		} else {
-			lv_evdev_set_calibration(fb_touch, 0, 0, (int)fb_var.xres - 1, (int)fb_var.yres - 1);
-		}
 	}
 
 	printf("fb: rotation %s\n", fb_rotated ? "on (180 degrees)" : "off");
@@ -2492,7 +2534,7 @@ int main(int argc, char **argv) {
 		}
 	}
 
-	display_set_visualiser_presentation(false);
+	display_set_presentation(false, false);
 	display_set_scanout_sync(false);
     playcount_flush();
 	library_close();

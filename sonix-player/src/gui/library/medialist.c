@@ -247,6 +247,8 @@ typedef struct {
 	lv_obj_t *list;	 // the scrollable viewport
 	lv_obj_t *body;	 // fixed-height canvas the rows are placed on
 	lv_obj_t *empty; // "nothing here" message
+	lv_obj_t *count_label;
+	int count_height;
 	lv_obj_t *corner;	   // the right-hand button strip on the title row
 	lv_obj_t *reverse_btn; // Favourites: the list reversed (newest first)
 	lv_obj_t *play_btn;	   // the circle-play corner button
@@ -667,6 +669,31 @@ static bool window_fill_cb(const char *name, const char *path, const char *artis
 	return true;
 }
 
+static void panel_count_update(panel_t *p) {
+	// Album covers have their own track count in the album header.
+	p->count_height = p->head ? 0 : lv_font_get_line_height(&font_ui_18) + 12;
+	lv_obj_set_hidden(p->count_label, p->count_height == 0);
+	if (!p->count_height) {
+		return;
+	}
+	const char *one = "playlist_track_2", *many = "playlist_tracks";
+	switch (p->kind) {
+	case LIBRARY_LIST_ALBUMS:
+		one = "%d album"; many = "%d albums"; break;
+	case LIBRARY_LIST_ARTISTS:
+		one = "%d artist"; many = "%d artists"; break;
+	case LIBRARY_LIST_ALBUM_ARTISTS:
+		one = "%d album artist"; many = "%d album artists"; break;
+	case LIBRARY_LIST_GENRES:
+		one = "%d genre"; many = "%d genres"; break;
+	case LIBRARY_LIST_YEARS:
+		one = "%d year"; many = "%d years"; break;
+	default:
+		break;
+	}
+	lv_label_set_text_fmt(p->count_label, tr(p->count == 1 ? one : many), p->count);
+}
+
 // Row ids are only a promise until something rewrites the table, and a rescan
 // or a card coming back rewrites all of them. The handle notices; this is what
 // acts on it -- the same list, asked for again. Without it the page keeps a
@@ -681,6 +708,7 @@ static void panel_refresh_stale(panel_t *p) {
 	library_index_close(p->ix);
 	p->ix = fresh;
 	p->count = library_index_count(fresh);
+	panel_count_update(p);
 	p->window_first = -1;
 	p->window_count = 0;
 	if (p->grid) {
@@ -871,9 +899,9 @@ static int grid_pitch(const panel_t *p) { return grid_size(p) + ALBUM_GRID_GAP; 
 // last row, gap included.
 static int row_y(const panel_t *p, int index) {
 	if (p->grid) {
-		return index / ALBUM_GRID_COLUMNS * grid_pitch(p);
+		return p->count_height + index / ALBUM_GRID_COLUMNS * grid_pitch(p);
 	}
-	return p->head_height + index * ROW_PITCH + disc_heads_through(p, index) * DISC_HEAD_PITCH;
+	return p->count_height + p->head_height + index * ROW_PITCH + disc_heads_through(p, index) * DISC_HEAD_PITCH;
 }
 
 // The row whose top is at or above `y`: the one a viewport starting at `y`
@@ -883,6 +911,7 @@ static int row_at_y(const panel_t *p, int y) {
 		return 0;
 	}
 	int index;
+	y -= p->count_height;
 	if (p->grid) {
 		index = (y > 0 ? y : 0) / grid_pitch(p) * ALBUM_GRID_COLUMNS;
 	} else if (p->disc_count == 0) {
@@ -892,7 +921,7 @@ static int row_at_y(const panel_t *p, int y) {
 		int hi = p->count - 1;
 		while (lo < hi) {
 			int mid = lo + (hi - lo + 1) / 2;
-			if (row_y(p, mid) <= y) {
+			if (row_y(p, mid) - p->count_height <= y) {
 				lo = mid;
 			} else {
 				hi = mid - 1;
@@ -908,7 +937,7 @@ static int body_height(const panel_t *p) {
 	if (p->grid && p->count > 0) {
 		return row_y(p, p->count + ALBUM_GRID_COLUMNS - 1) - ALBUM_GRID_GAP;
 	}
-	return p->count > 0 ? row_y(p, p->count) : p->head_height + ROW_PITCH;
+	return p->count > 0 ? row_y(p, p->count) : p->count_height + p->head_height + ROW_PITCH;
 }
 
 // One album's tracks, read from the index: the one list that can have a head
@@ -1182,13 +1211,17 @@ static void row_update_quality(panel_t *p, row_t *row, const char *path) {
 // favourites, or a playlist. Not an artist's own lists, where the name is the page's title
 // already, and not the name lists, whose rows are artists or genres themselves.
 static bool panel_shows_artist(const panel_t *p) {
+	// The flat album list identifies each sleeve by title and album artist.
+	if (p->kind == LIBRARY_LIST_ALBUMS && p->filter == LIBRARY_FILTER_NONE) {
+		return true;
+	}
 	if (!show_artist || p->from_paths) {
 		return false;
 	}
 	if ((p->kind == LIBRARY_LIST_TRACKS && p->filter == LIBRARY_FILTER_NONE) || p->kind == LIBRARY_LIST_MOST_PLAYED) {
 		return (artist_lists & MEDIALIST_ARTIST_TRACKS) != 0;
 	}
-	if ((p->kind == LIBRARY_LIST_ALBUMS && (p->filter == LIBRARY_FILTER_NONE || p->filter == LIBRARY_FILTER_YEAR)) ||
+	if ((p->kind == LIBRARY_LIST_ALBUMS && p->filter == LIBRARY_FILTER_YEAR) ||
 		(p->kind == LIBRARY_LIST_TRACKS && (p->filter == LIBRARY_FILTER_ALBUM || p->filter == LIBRARY_FILTER_YEAR))) {
 		return (artist_lists & MEDIALIST_ARTIST_ALBUMS) != 0;
 	}
@@ -2127,8 +2160,9 @@ static void album_grid_update(panel_t *p) {
 		album_grid_direction = top > album_grid_scroll ? 1 : -1;
 	}
 	album_grid_scroll = top;
-	int visible_first = top / pitch * ALBUM_GRID_COLUMNS;
-	int visible_last = (top + lv_obj_get_height(p->list) - 1) / pitch * ALBUM_GRID_COLUMNS + ALBUM_GRID_COLUMNS;
+	int content_top = top - p->count_height;
+	int visible_first = LV_MAX(0, content_top) / pitch * ALBUM_GRID_COLUMNS;
+	int visible_last = (content_top + lv_obj_get_height(p->list) - 1) / pitch * ALBUM_GRID_COLUMNS + ALBUM_GRID_COLUMNS;
 	if (visible_last > p->count) {
 		visible_last = p->count;
 	}
@@ -2441,6 +2475,7 @@ static void model_remove(panel_t *p, int index) {
 	memmove(&p->entries[index], &p->entries[index + 1], (size_t)(p->count - index - 1) * sizeof(entry_t));
 	p->count--;
 	p->entries_count = p->count;
+	panel_count_update(p);
 
 	// Every pooled row now stands for a different entry, so none of them may
 	// keep the artwork or the index it had.
@@ -2912,8 +2947,9 @@ static void scroll_cb(lv_event_t *e) {
 		int pitch = grid_pitch(p);
 		int top = p->saved_scroll > 0 ? p->saved_scroll : 0;
 		int span = lv_obj_get_height(p->list) - 1;
-		if (top / pitch == album_grid_scroll / pitch &&
-			(top + span) / pitch == (album_grid_scroll + span) / pitch) {
+		int now = top - p->count_height, previous = album_grid_scroll - p->count_height;
+		if (LV_MAX(0, now) / pitch == LV_MAX(0, previous) / pitch &&
+			(now + span) / pitch == (previous + span) / pitch) {
 			return;
 		}
 	}
@@ -3124,7 +3160,8 @@ static void album_layout_click(lv_event_t *e) {
 	if (p->selecting || player_sheet_drag_active() || switcher_back_drag_active()) {
 		return;
 	}
-	int top_album = row_at_y(p, lv_obj_get_scroll_y(p->list));
+	int scroll = lv_obj_get_scroll_y(p->list);
+	int top_album = row_at_y(p, scroll);
 	p->grid = !p->grid;
 	config_set_bool("library", "album_grid", p->grid);
 	config_save();
@@ -3140,7 +3177,7 @@ static void album_layout_click(lv_event_t *e) {
 	lv_obj_invalidate(p->layout_btn);
 	lv_obj_set_height(p->body, body_height(p));
 	lv_obj_update_layout(p->list);
-	lv_obj_scroll_to_y(p->list, row_y(p, top_album), LV_ANIM_OFF);
+	lv_obj_scroll_to_y(p->list, scroll < p->count_height ? scroll : row_y(p, top_album), LV_ANIM_OFF);
 	p->saved_scroll = lv_obj_get_scroll_y(p->list);
 	window_update(p);
 }
@@ -4201,6 +4238,13 @@ static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_
 	// and the swipe gestures never see a press that began on a row.
 	lv_obj_set_event_bubble(p->body, true);
 
+	p->count_label = lv_label_create(p->body);
+	lv_obj_add_style(p->count_label, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(p->count_label, &font_ui_18, 0);
+	lv_obj_set_pos(p->count_label, ROW_PAD, 2);
+	lv_obj_set_clickable(p->count_label, false);
+	lv_obj_set_hidden(p->count_label, true);
+
 	// The corner strip, on the title row's right: whichever of the three
 	// buttons this particular list has a use for. A row rather than three
 	// aligned objects, so two of them showing at once lay themselves out.
@@ -4420,6 +4464,9 @@ static void build_panel(panel_t *p, gui_config_t *cfg, bool is_tracks, int slot_
 		lv_obj_set_height(row->artist, lv_font_get_line_height(&font_ui_20));
 		lv_obj_add_style(row->artist, &theme_style_text_dim, 0);
 		lv_obj_set_style_text_font(row->artist, &font_ui_20, 0);
+		if (!is_tracks) {
+			lv_obj_set_style_text_opa(row->artist, LV_OPA_80, 0);
+		}
 		lv_obj_set_hidden(row->artist, true);
 		if (is_tracks) {
 			row->detail_spacer = lv_obj_create(row->detail);
@@ -5382,11 +5429,13 @@ static void album_extras_clear(panel_t *p) {
 // one disc, and the head when the alternative album view is on. The head
 // first, because the headings are placed under it.
 static void album_extras_build(panel_t *p, const cover_image_t *preview) {
-	if (!panel_is_album(p)) {
-		return;
-	}
-	if (album_head) {
+	bool is_album = panel_is_album(p);
+	if (is_album && album_head) {
 		head_build(p, preview);
+	}
+	panel_count_update(p);
+	if (!is_album) {
+		return;
 	}
 	album_places_load(p);
 
@@ -5914,6 +5963,7 @@ void medialist_open_paths(const char *title, const char *const *paths, const cha
 		}
 	}
 
+	panel_count_update(p);
 	lv_obj_set_height(p->body, body_height(p));
 	lv_label_set_text(p->empty, tr("library_empty_note"));
 	lv_obj_set_width(p->empty, LV_SIZE_CONTENT);

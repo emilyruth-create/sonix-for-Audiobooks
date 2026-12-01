@@ -12,7 +12,6 @@
 #include "src/gui/library/medialist.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/nowplaying/visualiser.h"
-#include "src/gui/nowplaying/ipodmode.h"
 #include "src/gui/library/playlistpage.h"
 #include "src/gui/streaming/qobuzpage.h"
 #include "src/gui/streaming/tidalpage.h"
@@ -1826,11 +1825,6 @@ static void open_visualiser_cb(void *user) {
 	visualiser_open(g_cfg);
 }
 
-static void open_ipod_mode_cb(void *user) {
-	(void)user;
-	ipod_mode_open(g_cfg);
-}
-
 void trackmenu_open(lv_obj_t *anchor) {
 	// Two tables rather than one with the label patched at runtime, because of
 	// the string-extraction tool: it reads popover_item_t initialisers (see
@@ -1845,7 +1839,6 @@ void trackmenu_open(lv_obj_t *anchor) {
 	static const popover_item_t ITEMS[] = {
 		{"trackmenu_queue", open_queue_cb, NULL},
 		{"trackmenu_visualiser", open_visualiser_cb, NULL},
-		{"iPod mode", open_ipod_mode_cb, NULL},
 		{"add_to_playlist", add_to_playlist_cb, NULL},
 		{"show_album", open_album_cb, NULL},
 		{"details", open_details_cb, NULL},

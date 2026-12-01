@@ -48,6 +48,7 @@
 #include "src/gui/library/imageview.h"
 #include "src/gui/library/textview.h"
 #include "src/gui/shell/morepage.h"
+#include "src/gui/shell/stopwatch.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/nowplaying/trackmenu.h"
 #include "src/gui/library/music.h"
@@ -662,6 +663,7 @@ void gui_init(gui_config_t *cfg) {
 	// the screensaver, which is why they live on the system layer.
 	corners_init(cfg);
 
+	stopwatch_init(cfg);
 	main_menu_init(cfg);
     statspage_init(cfg);
 

@@ -14,6 +14,7 @@
 #include "src/system/device/power.h"
 #include "src/system/core/utils.h"
 
+#include <stdatomic.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -240,7 +241,8 @@ static pthread_mutex_t audio_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t audio_cond = PTHREAD_COND_INITIALIZER;
 
 static audio_command_t audio_command = AUDIO_CMD_NONE;
-static audio_status_t playback_status = AUDIO_STATUS_STOPPED;
+// Status has independent observers, including the cassette's refresh callback.
+static _Atomic audio_status_t playback_status = AUDIO_STATUS_STOPPED;
 static char current_filepath[512] = {0};
 static bool play_request = false;
 // When the pending play request was made. The playback thread clears it as it
@@ -4444,10 +4446,7 @@ void audio_stop(void) {
 }
 
 audio_status_t audio_get_status(void) {
-	pthread_mutex_lock(&audio_mutex);
-	audio_status_t status = playback_status;
-	pthread_mutex_unlock(&audio_mutex);
-	return status;
+	return atomic_load_explicit(&playback_status, memory_order_relaxed);
 }
 
 bool audio_take_completion(void) {
