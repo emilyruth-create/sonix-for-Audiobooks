@@ -189,16 +189,6 @@ const lv_font_t *fonts_stopwatch_readout(void) {
 	return face ? face : &font_ui_64_bold;
 }
 
-const lv_font_t *fonts_soundfield(void) {
-	static const char *const files[] = FACE_FILES("soundfield-mplus-u");
-	static lv_font_t *face;
-	if (!face) {
-		const char *file = first_present(files);
-		if (file) face = open_face(file, 14);
-	}
-	return face ? face : &font_ui_14;
-}
-
 const lv_font_t *fonts_cassette_label(bool title) {
 	static lv_font_t *title_face, *artist_face;
 	static bool tried;

@@ -27,9 +27,10 @@ lv_obj_t *statspage_screen, *statslist_screen;
 #define ROW_H 80
 #define ROW_PITCH 88
 #define STATS_GAP 14
+#define PERIOD_TOP 130
 #define PERIOD_HEIGHT 62
-#define RANGE_TOP (130 + PERIOD_HEIGHT + STATS_GAP)
-#define BODY_TOP (RANGE_TOP + 22 + STATS_GAP)
+#define RANGE_TOP (PERIOD_TOP + PERIOD_HEIGHT + STATS_GAP)
+#define BODY_CONTENT_INSET 8
 #define SECTION_GAP 24
 #define SECTION_HEADER_HEIGHT 44
 #define CHART_TOP 132
@@ -44,7 +45,7 @@ static lv_obj_t *seconds_label, *plays_label, *chart_card, *chart, *chart_title,
 	*year_weekdays[3], *year_legend, *note, *empty[2], *list_title,
     *section_empty[STATS_KINDS], *section_titles[STATS_KINDS], *section_links[STATS_KINDS];
 static lv_obj_t *extents[2];
-static int section_rows[STATS_KINDS], edge_padding;
+static int section_rows[STATS_KINDS], edge_padding, screen_height;
 static stats_period_t period = STATS_WEEK;
 static stats_kind_t list_kind = STATS_ARTISTS;
 static listening_stats_t *data;
@@ -279,7 +280,7 @@ static void bind_ranked_window(bool refresh) {
 		int slot = index % STATS_ROWS;
 		int bound = index < data->counts[list_kind] ? index : -1;
 		if (refresh || rows[slot].index != bound)
-			bind_row(slot, list_kind, index, bodies[1], 8 + index * ROW_PITCH);
+			bind_row(slot, list_kind, index, bodies[1], BODY_CONTENT_INSET + index * ROW_PITCH);
 	}
 }
 
@@ -478,7 +479,8 @@ static void layout_sections(void) {
 	// A transparent extent keeps the same edge margin after the final card.
 	lv_obj_set_y(extents[0], y + edge_padding - 1);
 	int count = data->counts[list_kind];
-	int end = count ? 8 + (count - 1) * ROW_PITCH + ROW_H : 20 + lv_obj_get_height(empty[1]);
+	int end = BODY_CONTENT_INSET +
+			  (count ? (count - 1) * ROW_PITCH + ROW_H : lv_font_get_line_height(&font_ui_20));
 	lv_obj_set_y(extents[1], end + edge_padding - 1);
 }
 
@@ -749,16 +751,24 @@ static void refresh_theme(void) {
 		paint();
 }
 
+static void layout_range_spacing(void) {
+	// The first card or ranked row already has a top inset within the body.
+	int body_top = RANGE_TOP + lv_font_get_line_height(&font_ui_18) + STATS_GAP - BODY_CONTENT_INSET;
+	for (int p = 0; p < 2; p++) {
+		lv_obj_set_y(bodies[p], body_top);
+		lv_obj_set_height(bodies[p], screen_height - body_top);
+	}
+}
+
 void statspage_init(gui_config_t *cfg) {
 	edge_padding = cfg->padding;
+	screen_height = cfg->screen_height;
 	int width = cfg->screen_width - 2 * cfg->padding;
 	lv_obj_t *screens[] = {statspage_screen, statslist_screen};
 	for (int p = 0; p < 2; p++) {
 		bodies[p] = settingsrow_page(screens[p], cfg, p ? "stats_top_artists" : "stats");
 		lv_obj_set_layout(bodies[p], LV_LAYOUT_NONE);
 		lv_obj_set_style_pad_all(bodies[p], 0, 0);
-		lv_obj_set_y(bodies[p], BODY_TOP);
-		lv_obj_set_height(bodies[p], cfg->screen_height - BODY_TOP);
 		lv_obj_set_scroll_dir(bodies[p], LV_DIR_VER);
 		lv_obj_set_scroll_elastic(bodies[p], false);
 		player_sheet_attach_drag(bodies[p], true);
@@ -767,7 +777,7 @@ void statspage_init(gui_config_t *cfg) {
 		for (int i = 0; i < 4; i++) {
 			int bw = (width - 3 * STATS_GAP) / 4;
 			lv_obj_t *button =
-			    surface(screens[p], cfg->padding + i * (bw + STATS_GAP), 130, bw, PERIOD_HEIGHT);
+			    surface(screens[p], cfg->padding + i * (bw + STATS_GAP), PERIOD_TOP, bw, PERIOD_HEIGHT);
 			period_buttons[p][i] = button;
 			lv_obj_set_style_bg_color(button, i == 0 ? theme()->accent : theme()->panel, 0);
 			lv_obj_t *caption = label(button, tr(period_tags[i]), 0, 0, bw, &font_ui_20, false);
@@ -776,19 +786,19 @@ void statspage_init(gui_config_t *cfg) {
 			lv_obj_add_event_cb(button, period_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
 		}
 		ranges[p] = label(screens[p], tr("stats_loading"), cfg->padding, RANGE_TOP, width, &font_ui_18, true);
-		lv_obj_set_style_text_align(ranges[p], LV_TEXT_ALIGN_CENTER, 0);
+		lv_obj_set_style_text_align(ranges[p], LV_TEXT_ALIGN_LEFT, 0);
 		empty[p] =
-		    label(bodies[p], tr("stats_loading"), cfg->padding, p ? 20 : 346, width, &font_ui_20, true);
+		    label(bodies[p], tr("stats_loading"), cfg->padding, p ? BODY_CONTENT_INSET : 346, width, &font_ui_20, true);
 		lv_obj_set_style_text_align(empty[p], LV_TEXT_ALIGN_CENTER, 0);
 		lv_obj_set_hidden(empty[p], p == 0);
 	}
 	list_title = settingsrow_page_title(statslist_screen);
 	lv_obj_add_event_cb(bodies[1], scrolled, LV_EVENT_SCROLL, NULL);
 	int half = (width - 14) / 2;
-	lv_obj_t *a = surface(bodies[0], cfg->padding, 8, half, 110);
+	lv_obj_t *a = surface(bodies[0], cfg->padding, BODY_CONTENT_INSET, half, 110);
 	label(a, tr("stats_listening_time"), 16, 12, half - 30, &font_ui_18, true);
 	seconds_label = label(a, "0h 00m", 16, 43, half - 30, &font_ui_32, false);
-	a = surface(bodies[0], cfg->padding + half + 14, 8, half, 110);
+	a = surface(bodies[0], cfg->padding + half + 14, BODY_CONTENT_INSET, half, 110);
 	label(a, tr("stats_tracks_played"), 16, 12, half - 30, &font_ui_18, true);
 	plays_label = label(a, "0", 16, 43, half - 30, &font_ui_32, false);
 	a = chart_card = surface(bodies[0], cfg->padding, CHART_TOP, width, DAILY_CHART_HEIGHT);
@@ -882,6 +892,8 @@ void statspage_init(gui_config_t *cfg) {
 		lv_obj_set_size(extents[p], 1, 1);
 		lv_obj_set_clickable(extents[p], false);
 	}
+	layout_range_spacing();
+	fonts_register_change(layout_range_spacing);
 	theme_register_refresh(refresh_theme);
 	lv_timer_create(tick, 75, NULL);
 }

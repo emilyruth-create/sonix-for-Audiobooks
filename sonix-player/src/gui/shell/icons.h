@@ -106,6 +106,7 @@ extern const lv_image_dsc_t icon_chevron_up;
 extern const lv_image_dsc_t icon_chevron_down;
 extern const lv_image_dsc_t icon_control_center_line;
 extern const lv_image_dsc_t icon_mseb;
+extern const lv_image_dsc_t icon_soundfield;
 extern const lv_image_dsc_t icon_equalizer;
 extern const lv_image_dsc_t icon_lineout;
 extern const lv_image_dsc_t icon_fade_track;

@@ -304,7 +304,7 @@ static bool menu_row(ipod_menu_t *menu, int index, ipod_row_t *row) {
 	memset(row, 0, sizeof(*row));
 	if (index < 0 || index >= menu->count) return false;
 	if (menu->page == IPOD_MAIN) {
-		static const char *const names[] = {"Music", "Now Playing", "Cover Flow"};
+		static const char *const names[] = {"Music", "Now Playing", "CoverFlow"};
 		snprintf(row->name, sizeof(row->name), "%s", names[index]);
 	} else if (menu->page == IPOD_MUSIC) {
 		static const char *const names[] = {"Artists", "Albums", "Songs", "Genres", "Playlists"};
@@ -396,7 +396,7 @@ static void menu_select(void) {
 		switch (menu->selected) {
 		case 0: menu_open(IPOD_MUSIC, "Music", 0, 0, NULL); break;
 		case 1: menu_open(IPOD_NOW, "Now Playing", 0, 0, NULL); break;
-		case 2: menu_open(IPOD_FLOW, "Cover Flow", LIBRARY_LIST_ALBUMS, LIBRARY_FILTER_NONE, NULL); break;
+		case 2: menu_open(IPOD_FLOW, "CoverFlow", LIBRARY_LIST_ALBUMS, LIBRARY_FILTER_NONE, NULL); break;
 		}
 	} else if (menu->page == IPOD_MUSIC) {
 		static const library_list_t kinds[] = {LIBRARY_LIST_ARTISTS, LIBRARY_LIST_ALBUMS, LIBRARY_LIST_TRACKS,
@@ -546,7 +546,7 @@ static void menu_render(void) {
 			flow_pixels = malloc(FLOW_W * FLOW_H * sizeof(*flow_pixels));
 			if (!flow_pixels) {
 				menu_back();
-				gui_notify_popup("Not enough memory for Cover Flow");
+				gui_notify_popup("Not enough memory for CoverFlow");
 				return;
 			}
 			flow_picture = (lv_image_dsc_t){

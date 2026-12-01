@@ -60,7 +60,6 @@ extern lv_font_t font_ui_72; // the screensaver's clock, nothing else is this bi
 // Caveat is opened only when the cassette visualiser is first built.
 const lv_font_t *fonts_cassette_label(bool title);
 const lv_font_t *fonts_stopwatch_readout(void);
-const lv_font_t *fonts_soundfield(void);
 
 // Loads the faces and fills the objects above. Must run after lv_init() (it
 // uses LVGL's FreeType binding) and before the first widget is created.

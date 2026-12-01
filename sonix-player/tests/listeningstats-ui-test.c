@@ -56,6 +56,16 @@ static lv_obj_t *test_find_label(lv_obj_t *obj, const char *value) {
 	}
 	return NULL;
 }
+static void check_range_layout(int page, lv_obj_t *first_card) {
+	lv_obj_update_layout(ranges[page]);
+	lv_area_t tabs, date, card;
+	lv_obj_get_coords(period_buttons[page][0], &tabs);
+	lv_obj_get_coords(ranges[page], &date);
+	lv_obj_get_coords(first_card, &card);
+	assert(lv_obj_get_style_text_align(ranges[page], 0) == LV_TEXT_ALIGN_LEFT);
+	assert(date.x1 == tabs.x1 && date.x1 == card.x1);
+	assert(date.y1 - tabs.y2 - 1 == STATS_GAP && card.y1 - date.y2 - 1 == STATS_GAP);
+}
 static void test_tick(lv_timer_t *timer) {
 	(void)timer;
 	switch (test_stage++) {
@@ -136,6 +146,10 @@ static void test_tick(lv_timer_t *timer) {
 		format_day("2026-11-20", 0, formatted, sizeof(formatted));
 		assert(!strcmp(formatted, "Fri 20 Nov"));
 		assert(!strcmp(lv_label_get_text(ranges[0]), "Mon 16 Nov – Sun 22 Nov"));
+		check_range_layout(0, lv_obj_get_parent(seconds_label));
+		assert(fonts_set_large_text(true));
+		check_range_layout(0, lv_obj_get_parent(seconds_label));
+		assert(fonts_set_large_text(false));
 		for (int i = 0; i < 4; i++) {
 			assert(lv_obj_get_height(period_buttons[0][i]) == 62);
 			if (i)
@@ -163,6 +177,7 @@ static void test_tick(lv_timer_t *timer) {
 		break;
 	case 2:
 		assert(rows[0].kind == STATS_ALBUMS && rows[0].index == 0);
+		check_range_layout(1, rows[0].box);
 		// Recycle a fixed pool over a ranked list, rather than allocating a row per item.
 		data->counts[STATS_ALBUMS] = LISTENING_STATS_TOP;
 		for (int i = 2; i < LISTENING_STATS_TOP; i++)

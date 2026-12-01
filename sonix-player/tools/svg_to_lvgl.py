@@ -191,6 +191,7 @@ ICONS = [
     ("control-center-line.svg", "control_center_line", 56),
     # The control centre's round toggles.
     ("mseb.svg", "mseb", 46),
+    ("soundfield.svg", "soundfield", 46),
     ("equalizer.svg", "equalizer", 46),
     ("lineout.svg", "lineout", 46),
     ("fade-track.svg", "fade_track", 46),

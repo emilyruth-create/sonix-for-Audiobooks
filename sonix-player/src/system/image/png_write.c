@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // ---------------------------------------------------------------------------
 // CRC32 (for the PNG chunks) and Adler32 (for the zlib wrapper)
@@ -252,9 +253,26 @@ bool png_write_rgb565(const char *path, const uint16_t *pixels, int width, int h
 		return false;
 	}
 
-	FILE *f = fopen(path, "wb");
+	// Write beside the destination so readers see a complete PNG even if the
+	// process is interrupted during encoding or the SD card rejects a write.
+	static const char suffix[] = ".part.XXXXXX";
+	size_t path_len = strlen(path);
+	char *temp = malloc(path_len + sizeof(suffix));
+	if (!temp) {
+		free(row);
+		return false;
+	}
+	memcpy(temp, path, path_len);
+	memcpy(temp + path_len, suffix, sizeof(suffix));
+	int fd = mkstemp(temp);
+	FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
 	if (!f) {
 		fprintf(stderr, "png: %s does not open for writing: %s\n", path, strerror(errno));
+		if (fd >= 0) {
+			close(fd);
+			unlink(temp);
+		}
+		free(temp);
 		free(row);
 		return false;
 	}
@@ -276,7 +294,8 @@ bool png_write_rgb565(const char *path, const uint16_t *pixels, int width, int h
 	if (!st) {
 		fprintf(stderr, "png: no memory for the stream\n");
 		fclose(f);
-		remove(path);
+		unlink(temp);
+		free(temp);
 		free(row);
 		return false;
 	}
@@ -363,13 +382,24 @@ bool png_write_rgb565(const char *path, const uint16_t *pixels, int width, int h
 	free(st);
 	free(row);
 
-	if (fclose(f) != 0) {
+	int error = 0;
+	if (!ok || fflush(f) != 0 || fsync(fd) != 0) {
+		error = ok && errno ? errno : EIO;
+		ok = false;
+	}
+	if (fclose(f) != 0 && ok) {
+		error = errno;
+		ok = false;
+	}
+	if (ok && rename(temp, path) != 0) {
+		error = errno;
 		ok = false;
 	}
 
 	if (!ok) {
-		fprintf(stderr, "png: writing %s failed: %s\n", path, strerror(errno));
-		remove(path);
+		fprintf(stderr, "png: writing %s failed: %s\n", path, strerror(error));
+		unlink(temp);
 	}
+	free(temp);
 	return ok;
 }

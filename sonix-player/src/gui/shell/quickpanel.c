@@ -1396,7 +1396,7 @@ const lv_image_dsc_t *quickpanel_button_icon(quickpanel_button_t button) {
 	case QP_BTN_GAPLESS:
 		return &icon_gapless_on_quick;
 	case QP_BTN_SOUNDFIELD:
-		return NULL;
+		return &icon_soundfield;
 	default:
 		return &icon_wifi;
 	}
@@ -1451,20 +1451,17 @@ static void circle_button_set_on(lv_obj_t *btn, bool on) {
 	}
 	lv_obj_t *icon = lv_obj_get_child(btn, 0);
 
-	bool text = icon && lv_obj_check_type(icon, &lv_label_class);
 	if (on) {
 		lv_obj_set_style_bg_color(btn, theme()->accent, 0);
 		lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-		if (text) {
-			lv_obj_set_style_text_color(icon, lv_color_white(), 0);
-		} else if (icon) {
+		if (icon) {
 			lv_obj_set_style_image_recolor(icon, lv_color_white(), 0);
 		}
 	} else {
 		lv_obj_remove_local_style_prop(btn, LV_STYLE_BG_COLOR, 0);
 		lv_obj_remove_local_style_prop(btn, LV_STYLE_BG_OPA, 0);
 		if (icon) {
-			lv_obj_remove_local_style_prop(icon, text ? LV_STYLE_TEXT_COLOR : LV_STYLE_IMAGE_RECOLOR, 0);
+			lv_obj_remove_local_style_prop(icon, LV_STYLE_IMAGE_RECOLOR, 0);
 		}
 	}
 }
@@ -2103,14 +2100,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_add_event_cb(mseb_btn, mseb_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(mseb_btn, open_page_cb, LV_EVENT_LONG_PRESSED, musicsettings_mseb_screen());
 
-	soundfield_btn = make_circle_button(row, NULL);
-	lv_obj_t *soundfield_label = lv_label_create(soundfield_btn);
-	lv_label_set_text(soundfield_label, "SOUND\nFIELD");
-	lv_obj_add_style(soundfield_label, &theme_style_text, 0);
-	lv_obj_set_style_text_font(soundfield_label, fonts_soundfield(), 0);
-	lv_obj_set_style_text_align(soundfield_label, LV_TEXT_ALIGN_CENTER, 0);
-	lv_obj_set_style_text_line_space(soundfield_label, -2, 0);
-	lv_obj_center(soundfield_label);
+	soundfield_btn = make_circle_button(row, &icon_soundfield);
 	lv_obj_add_event_cb(soundfield_btn, soundfield_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(soundfield_btn, open_page_cb, LV_EVENT_LONG_PRESSED, musicsettings_soundfield_screen());
 

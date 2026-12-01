@@ -13,7 +13,49 @@ Changes in this fork were vibe coded with Codex. I've tested on my HiBy R1 but I
 - Tapping the artist name from Now Playing jumps to their album list / discography
 - Most played lists the number of plays for each track
 - Swiping from the cover to the lyrics fades the background (reflection). The way it just popped previously was annoying
-- Added iPod mode (access from lower right menu in now playing), with wheel-controlled music menus and Cover Flow; tap the iPod screen to exit
+- Added iPod mode in More, with wheel-controlled music menus and CoverFlow; tap the iPod screen to exit
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/home.png" width="180" alt="SimpleDark home screen"></td>
+    <td align="center"><img src="docs/screenshots/album-grid.png" width="180" alt="Four-column album grid"></td>
+    <td align="center"><img src="docs/screenshots/album-tracks.png" width="180" alt="Album track list"></td>
+    <td align="center"><img src="docs/screenshots/ipod.png" width="180" alt="iPod playback view"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>SimpleDark home screen</strong></td>
+    <td align="center"><strong>Four-column album grid</strong></td>
+    <td align="center"><strong>Album track list</strong></td>
+    <td align="center"><strong>iPod playback view</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/stats-week.png" width="180" alt="Weekly listening stats"></td>
+    <td align="center"><img src="docs/screenshots/stats-year.png" width="180" alt="Yearly listening activity"></td>
+    <td align="center"><img src="docs/screenshots/stopwatch.png" width="180" alt="Stopwatch in progress"></td>
+    <td align="center"><img src="docs/screenshots/ribbons.png" width="180" alt="Ribbons music visualiser"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Weekly listening stats</strong></td>
+    <td align="center"><strong>Yearly listening activity</strong></td>
+    <td align="center"><strong>Stopwatch in progress</strong></td>
+    <td align="center"><strong>Ribbons music visualiser</strong></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/coverflow.png" width="300" alt="Landscape CoverFlow view"></td>
+    <td align="center"><img src="docs/screenshots/cassette.png" width="300" alt="Cassette tape visualiser"></td>
+    <td align="center"><img src="docs/screenshots/lines.png" width="108" alt="Pulse Lines visualiser"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Landscape CoverFlow view</strong></td>
+    <td align="center"><strong>Cassette tape visualiser</strong></td>
+    <td align="center"><strong>Pulse Lines visualiser</strong></td>
+  </tr>
+</table>
  
  ------
  
@@ -29,15 +71,14 @@ Everything it can do is in **[FEATURES.md](FEATURES.md)**.
 This fork adds an audio-reactive visualiser with adjustable ribbons, tunnel,
 sparks and anti-aliasing, plus an iPod-style Now Playing screen with a touch
 click wheel. It also adds a four-column album-art grid, background artwork
-preparation, faster Cover Flow with edge fades, play counts in Most Played,
+preparation, faster CoverFlow with edge fades, play counts in Most Played,
 and a swipe-linked fade into lyrics.
 
 The ready-to-install **HiBy R1** image is on the
 [Sonix Visualiser releases page](https://github.com/josephmalam/sonix-visualiser/releases).
-Use the **From SD card** update route for these builds. The **Via internet**
-option in this build still checks the upstream Sonix Player releases. The
-features were exercised in the Linux simulator and the image was checked for
-the R1. Only the R1 firmware image is provided here.
+Use **From SD card** for a manual update. **Via internet** checks this fork’s
+releases on Sonix Visualiser builds that support OTA. This fork publishes
+firmware for the HiBy R1.
 
 Stats keeps existing lifetime play counts under All. Dated listening statistics
 and listening time accumulate from the firmware that introduced Stats onward.
@@ -47,7 +88,7 @@ ranked lists keep a fixed number of rows in memory. The
 describes the behaviour and repeatable checks.
 
 For source builds, follow the upstream build and packing instructions below.
-The [Cover Flow cache procedure](sonix-player/tools/coverflow-cache-test.md)
+The [CoverFlow cache procedure](sonix-player/tools/coverflow-cache-test.md)
 covers cache hits, artwork changes, and interrupted preparation.
 
 ## Install
