@@ -792,6 +792,7 @@ static void check_and_mount_existing_sd(storage_config_t *storage_cfg, const sys
 // partition) and each half would otherwise run twice, the second call recording
 // the state the first had already cleared.
 static bool card_attached = true; // the card is mounted before this thread starts
+static bool card_released; // under card_lock: set for the power-off, never cleared
 
 bool storage_card_attached(void) { return card_attached; }
 
@@ -819,6 +820,8 @@ static void card_databases_detach(void) {
 	library_close();
 	cover_set_cache_dir(NULL);
 	audiobookdb_close();
+	if (card_released) radio_store_close();
+	else radio_store_open(NULL);
 	printf("storage: card databases closed for removal\n");
 }
 
@@ -839,6 +842,7 @@ static void card_databases_attach(const char *root) {
 	library_open(path);
 	snprintf(path, sizeof(path), "%.*s/.local/audiobooks.db", room, root);
 	audiobookdb_open(path);
+	radio_store_open(root);
 
 	// Everything else that keeps a path on the card. These only cache a
 	// directory and open files on demand, but the directory is derived once, so
@@ -895,7 +899,6 @@ void storage_card_files_recheck(void) {
 static pthread_mutex_t card_lock = PTHREAD_MUTEX_INITIALIZER;
 static storage_config_t *g_storage_cfg;
 static system_runtime_t *g_runtime;
-static bool card_released; // under card_lock: set for the power-off, never cleared
 
 void storage_recheck_card(void) {
 	if (!g_storage_cfg || !g_storage_cfg->manage_mount || getenv("SONIX_NO_MOUNT")) {
@@ -1046,7 +1049,7 @@ void storage_release_for_shutdown(void) {
 		return;
 	}
 
-	card_databases_detach(); // playback, the log, the library and audiobook databases
+	card_databases_detach(); // playback, the log and the card databases
 	radio_store_close();
 	sync();
 

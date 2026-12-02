@@ -498,6 +498,8 @@ COLOR_ICONS = [
     ("simpledark-tidal.svg", "simpledark_tidal", MAIN_MENU_ICON_SIZE),
     ("simpledark-qobuz.svg", "simpledark_qobuz", MAIN_MENU_ICON_SIZE),
     ("simpledark-radio.svg", "simpledark_radio", MAIN_MENU_ICON_SIZE),
+    ("radio-card-language.svg", "radio_card_language", SECTION_ICON_SIZE),
+    ("radio-card-country.svg", "radio_card_country", SECTION_ICON_SIZE),
     ("simpledark-podcasts.svg", "simpledark_podcasts", MAIN_MENU_ICON_SIZE),
 ]
 

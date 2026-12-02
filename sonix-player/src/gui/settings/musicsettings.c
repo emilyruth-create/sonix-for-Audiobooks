@@ -1446,6 +1446,11 @@ static void track_artist_cb(lv_event_t *e) {
 }
 
 static lv_obj_t *coverflow_switch;
+static lv_obj_t *coverflow_portrait_switch;
+
+static void coverflow_portrait_cb(lv_event_t *e) {
+	coverflow_set_portrait(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
 
 static void coverflow_cb(lv_event_t *e) {
 	coverflow_set_enabled(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
@@ -1516,6 +1521,8 @@ static void build_library_page(gui_config_t *cfg) {
 	// size the lists never ask for -- so switching it on fills the thumbnail
 	// database with rather bigger pictures the first time it is flicked through.
 	settingsrow_toggle(container, "cover_flow", &coverflow_switch, coverflow_cb);
+	settingsrow_toggle(container, "cover_flow_portrait", &coverflow_portrait_switch, coverflow_portrait_cb);
+	if (coverflow_portrait()) lv_obj_add_state(coverflow_portrait_switch, LV_STATE_CHECKED);
 	option_note(container, "cover_flow_note");
 	if (coverflow_enabled()) {
 		lv_obj_add_state(coverflow_switch, LV_STATE_CHECKED);

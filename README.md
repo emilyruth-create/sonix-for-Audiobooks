@@ -32,6 +32,19 @@ Changes in this fork were vibe coded with Codex. I've tested on my HiBy R1 but I
 
 <table>
   <tr>
+    <td align="center"><img src="docs/screenshots/radio-globe.png" width="180" alt="Live radio with Russia highlighted on the globe"></td>
+    <td align="center"><img src="docs/screenshots/podcast-episodes.png" width="180" alt="Podcast episode list with a resume listening button"></td>
+    <td align="center"><img src="docs/screenshots/podcast-playing.png" width="180" alt="Podcast Now Playing with ten-second back and thirty-second forward controls"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Radio globe</strong></td>
+    <td align="center"><strong>Podcast episodes</strong></td>
+    <td align="center"><strong>Podcast Now Playing</strong></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
     <td align="center"><img src="docs/screenshots/coverflow.png" width="300" alt="Landscape CoverFlow view"></td>
     <td align="center"><img src="docs/screenshots/cassette.png" width="300" alt="Cassette tape visualiser"></td>
     <td align="center"><img src="docs/screenshots/lines.png" width="108" alt="Pulse Lines visualiser"></td>
@@ -156,14 +169,14 @@ as the device. Most work happens here.
 
 ### What you need
 
-Compiler, make, git, and four libraries.
+Compiler, make, git, and the following libraries.
 
 **Fedora**
 
 ```bash
 sudo dnf install gcc gcc-c++ make git pkgconf-pkg-config \
                  SDL2-devel freetype-devel opusfile-devel \
-                 wavpack-devel alsa-lib-devel
+                 wavpack-devel alsa-lib-devel libwebp-devel
 ```
 
 **Debian / Ubuntu**
@@ -171,13 +184,13 @@ sudo dnf install gcc gcc-c++ make git pkgconf-pkg-config \
 ```bash
 sudo apt install build-essential git pkg-config \
                  libsdl2-dev libfreetype-dev libopusfile-dev \
-                 libwavpack-dev libasound2-dev
+                 libwavpack-dev libasound2-dev libwebp-dev
 ```
 
 **Arch**
 
 ```bash
-sudo pacman -S base-devel git sdl2 freetype2 opusfile wavpack alsa-lib
+sudo pacman -S base-devel git sdl2 freetype2 opusfile wavpack alsa-lib libwebp
 ```
 
 `opusfile` pulls in `opus` and `libogg` by itself.
@@ -211,7 +224,7 @@ The easiest way to get one is to copy `usr/resource/` out of
 next to `sonix_player_host`: the language files, the fonts, the images and the
 `system-info.json` of that player come with it.
 
-Without the language files the interface draws raw tags instead of words, and says so on the first line of the log. Without `streaming-keys.bin` everything works except Tidal, Qobuz, podcasts and Last.fm. The simulator also reads a plain `streaming-keys.ini` in the same folder.
+Without the language files the interface draws raw tags instead of words, and says so on the first line of the log. Without `streaming-keys.bin` everything works except Tidal, Qobuz and Last.fm. The simulator also reads a plain `streaming-keys.ini` in the same folder.
 
 Fonts are looked for in `usr/resource/sonix/fonts` first and fall back to
 `assets/fonts` in the repo, so a tree without a resource folder still has text.
@@ -288,7 +301,7 @@ The first run takes a while and does four things by itself:
 1. builds the Rockbox MIPS toolchain into `rockbox-toolchain/`
 2. downloads and cross-builds FreeType, static, into `freetype-target/`
 3. downloads and cross-builds libogg, libopus, opusfile and libwavpack, static,
-   into `audio-target/`
+   into `audio-target/`, and builds the static WebP decoder
 4. compiles and links `sonix_player`, and builds `sonix_launch` (see below)
 
 Steps 1 to 3 happen once. Later builds go straight to step 4.
@@ -372,7 +385,9 @@ player's update to a device that cannot survive it.
 
 ### Streaming keys
 
-Tidal, Qobuz, Podcast Index and Last.fm need application keys, and they are
+Podcasts can search Apple Podcasts, browse its top shows and stream audio from publisher RSS feeds without a key. Podcast Index remains available for builds with its keys configured.
+
+Tidal, Qobuz, optional Podcast Index access and Last.fm use application keys, and they are
 not in this repository: provide your own (for Last.fm, an API account from
 last.fm/api). They go into the image sealed, so that unpacking
 it does not hand them out as a text file.

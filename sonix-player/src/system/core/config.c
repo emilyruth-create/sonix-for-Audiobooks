@@ -27,7 +27,7 @@
 
 #define CONFIG_SECTION_LEN 32
 #define CONFIG_KEY_LEN 32
-#define CONFIG_VALUE_LEN 128
+#define CONFIG_VALUE_LEN 160
 
 typedef struct {
 	char section[CONFIG_SECTION_LEN];

@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <webp/decode.h>
 
 #include "src/system/db/sqlite3.h"
 
@@ -20,6 +21,7 @@
 #include "src/system/image/jpeg_scaled.h"
 #include "src/system/image/png_scaled.h"
 #include "src/system/image/stb_image_decl.h"
+#include "src/system/image/webp_signature.h"
 #include "src/system/core/utils.h"
 
 // The backdrop is blurred at half resolution and stretched back up. Blurring
@@ -149,6 +151,43 @@ static size_t decode_budget_bytes(void) {
 // works their peak out from the frame header and refuses on its own.
 #define PNG_DECODE_BYTES_PER_PIXEL 8
 
+static bool decode_webp(const uint8_t *data, size_t size, int max_box, raw_image_t *out) {
+	WebPDecoderConfig config;
+	if (!WebPInitDecoderConfig(&config) || WebPGetFeatures(data, size, &config.input) != VP8_STATUS_OK ||
+		config.input.has_animation) return false;
+
+	int w = config.input.width, h = config.input.height;
+	// Bound the source as well as the RGB output because lossless decode
+	// still needs scratch space at the original size when scaling.
+	unsigned bytes_per_pixel = config.input.format == 1 ? 8 : 16; // VP8 lossy vs. VP8L lossless
+	if ((size_t)w * h > decode_budget_bytes() / bytes_per_pixel) return false;
+	int longest = LV_MAX(w, h);
+	if (max_box > 0 && longest > max_box * 2) {
+		w = LV_MAX(1, w * max_box * 2 / longest);
+		h = LV_MAX(1, h * max_box * 2 / longest);
+		config.options.use_scaling = 1;
+		config.options.scaled_width = w;
+		config.options.scaled_height = h;
+	}
+
+	size_t bytes = (size_t)w * h * 3;
+	uint8_t *pixels = malloc(bytes);
+	if (!pixels) return false;
+	config.output.colorspace = MODE_RGB;
+	config.output.is_external_memory = 1;
+	config.output.u.RGBA.rgba = pixels;
+	config.output.u.RGBA.stride = w * 3;
+	config.output.u.RGBA.size = bytes;
+	VP8StatusCode result = WebPDecode(data, size, &config);
+	WebPFreeDecBuffer(&config.output);
+	if (result != VP8_STATUS_OK) {
+		free(pixels);
+		return false;
+	}
+	*out = (raw_image_t){.pixels = pixels, .w = w, .h = h};
+	return true;
+}
+
 // Decodes compressed JPEG/PNG bytes to RGB888. Alpha is dropped rather than
 // composited: covers are opaque in practice, and three channels keep the
 // intermediate buffer smaller.
@@ -165,6 +204,8 @@ static bool decode_raw(const uint8_t *data, size_t size, int max_box, bool quiet
 
 	if (!data || size == 0)
 		return false;
+
+	if (image_is_webp(data, size)) return decode_webp(data, size, max_box, out);
 
 	if (size >= 2 && data[0] == 0xFF && data[1] == 0xD8 && max_box > 0) {
 		int w = 0, h = 0, src_w = 0, src_h = 0;

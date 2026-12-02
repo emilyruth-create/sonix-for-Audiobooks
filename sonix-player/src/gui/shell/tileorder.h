@@ -3,13 +3,14 @@
 
 #include "src/gui/shell/gridpage.h"
 
-#define TILE_ORDER_MAX 16
+#define TILE_ORDER_MAX 20
 #define HOME_TILE_LIMIT 4
 
 typedef enum {
 	TILE_HIDDEN,
 	TILE_VISIBLE,
 	TILE_HOME,
+	TILE_STREAMING,
 	TILE_GROUP_COUNT,
 } tile_group_t;
 
@@ -17,6 +18,7 @@ typedef struct {
 	const char *id;
 	grid_entry_t entry;
 	bool initially_hidden;
+	bool initially_streaming;
 } tile_choice_t;
 
 typedef struct {
@@ -24,6 +26,7 @@ typedef struct {
 	const tile_choice_t *choices;
 	int count;
 	const char *default_home;
+	const char *streaming_container;
 	void (*changed)(void);
 	int items[TILE_GROUP_COUNT][TILE_ORDER_MAX];
 	int lengths[TILE_GROUP_COUNT];

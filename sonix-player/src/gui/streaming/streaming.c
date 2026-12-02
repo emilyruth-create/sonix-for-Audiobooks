@@ -3,7 +3,7 @@
 #include "lvgl/lvgl.h"
 
 #include "src/gui/shell/gridpage.h"
-#include "src/gui/shell/icons.h"
+#include "src/gui/shell/morepage.h"
 #include "src/gui/streaming/podcastpage.h"
 #include "src/gui/streaming/qobuzpage.h"
 #include "src/gui/streaming/radiopage.h"
@@ -12,22 +12,34 @@
 
 lv_obj_t *streaming_screen;
 
+static lv_obj_t *tile_grid;
+static gui_config_t *grid_cfg;
+
+void streaming_refresh_apps(void) {
+	if (!tile_grid) return;
+	grid_entry_t entries[TILE_ORDER_MAX];
+	int count = tile_order_count(&app_tile_order, TILE_STREAMING);
+	for (int i = 0; i < count; i++) {
+		entries[i] = app_tile_order.choices[tile_order_at(&app_tile_order, TILE_STREAMING, i)].entry;
+	}
+	gridpage_set_entries(tile_grid, grid_cfg, entries, count, 2, 3, true);
+	lv_obj_scroll_to_y(tile_grid, 0, LV_ANIM_OFF);
+}
+
+static void show_scroll_hint(lv_event_t *e) {
+	gridpage_hint_scroll(lv_event_get_user_data(e));
+}
+
 void streaming_init(gui_config_t *cfg) {
 	qobuzpage_init(cfg);
 	tidalpage_init(cfg);
 	podcastpage_init(cfg);
 
-	const grid_entry_t entries[] = {
-		{"tidal", &icon_menu_tidal, &tidal_screen, NULL},
-		{"qobuz", &icon_menu_qobuz, &qobuz_screen, NULL},
-		{"radio", &icon_menu_radio, &radiopage_screen, NULL},
-		{"podcasts", &icon_menu_podcast, &podcast_screen, NULL},
-	};
-
-	// Two columns and three rows of tile, exactly like Music and Wireless, so a
-	// tile here is the same size as a tile there. Four of them fill the first
-	// two rows; the third stays empty rather than the tiles growing to fill it.
-	gridpage_build(streaming_screen, cfg, entries, (int)(sizeof(entries) / sizeof(entries[0])), 2, 3, true);
-
+	grid_cfg = cfg;
+	tile_grid = gridpage_build(streaming_screen, cfg, NULL, 0, 2, 3, true);
+	gridpage_set_scrolling(tile_grid);
+	streaming_refresh_apps();
+	lv_obj_add_event_cb(streaming_screen, show_scroll_hint, LV_EVENT_SCREEN_LOADED, tile_grid);
 	settingsrow_title(streaming_screen, cfg, "streaming");
+	morepage_add_rearrange(streaming_screen, cfg);
 }

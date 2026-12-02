@@ -9,6 +9,7 @@
 // The editable app grid opened from the main menu.
 extern lv_obj_t *morepage_screen;
 
+void morepage_add_rearrange(lv_obj_t *screen, gui_config_t *cfg);
 void morepage_init(gui_config_t *cfg);
 extern tile_order_t app_tile_order;
 

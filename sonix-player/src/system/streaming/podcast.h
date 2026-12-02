@@ -4,28 +4,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-// Podcast Index, the catalogue behind the Podcasts section.
-//
-// A podcast is an RSS feed, yet the catalogue comes first, for two reasons:
-//
-//   * search. Without a catalogue, the only way to find a podcast is to know
-//     its URL by heart and type it on an on-screen keyboard;
-//   * the format. Podcast RSS is XML with four namespaces on it (itunes:,
-//     podcast:, media:, content:), and the wild contains everything -- broken
-//     XML, dates in five formats, duplicated tags.
-//
-// Podcast Index does both jobs: it searches, and it returns already normalized
-// JSON. It is also an open catalogue with no advertising. The feeds it does not
-// have are read directly (podcastrss.h), with ids of their own that the calls
-// below send there.
-//
-// The signature: every request carries three headers -- the key, the time, and
-// the SHA-1 of key+secret+time in hex. The time must be the real one to within
-// a few minutes, and this device loses the clock at every power-off and gets it
-// back from NTP at boot, so without network the time is wrong and the catalogue
-// answers 401. See podcast_last_error(), which recognizes that case and says so
-// plainly instead of leaving "401".
-//
+// The Podcasts section uses Apple search and charts without credentials, then
+// reads publisher RSS feeds. Builds with Podcast Index keys use that
+// catalogue and its existing feed and episode IDs.
 // Everything in here blocks. Call only from the page's worker thread, never
 // from the UI thread.
 
@@ -47,7 +28,7 @@
 
 // A podcast: the feed, not an episode.
 typedef struct {
-	long long id; // the Podcast Index id, which is how it is found again
+	long long id; // a Podcast Index or RSS feed ID
 	char title[PODCAST_TITLE_MAX];
 	char author[PODCAST_AUTHOR_MAX];
 	char image[PODCAST_URL_MAX];
@@ -66,10 +47,6 @@ typedef struct {
 	long published;					 // unix time, 0 when unknown
 	int duration_secs;				 // 0 when unknown
 } podcast_episode_t;
-
-// Whether a key pair is present. Without one the section disables itself and
-// says so.
-bool podcast_configured(void);
 
 // Why the last call failed, already translated for display.
 const char *podcast_last_error(void);
@@ -97,8 +74,8 @@ int podcast_episodes(long long feed_id, podcast_episode_t *out, int max);
 bool podcast_feed(long long feed_id, podcast_feed_t *out);
 
 // A podcast found by the address of its feed, the way an OPML file names it.
-// 1 when found, 0 when the catalogue does not have it, -1 when the catalogue
-// could not be asked (podcast_last_error() says why).
+// 1 when found, 0 when Podcast Index is unconfigured or has no match, and
+// -1 on error (podcast_last_error() says why).
 int podcast_feed_by_url(const char *url, podcast_feed_t *out);
 
 // A single episode. Needed by the player, which has the id from the sidecar and

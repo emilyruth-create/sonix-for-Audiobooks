@@ -9,11 +9,11 @@ output=$(cd "$output" && pwd)
 python3 tests/create-stats-fixture.py "$output/card"
 make host -j"${JOBS:-6}" > "$output/build.log" 2>&1
 gcc -O2 -g -Wall -DHOST_BUILD=1 -D_FILE_OFFSET_BITS=64 -DGB_CORE=1 -DLV_CONF_INCLUDE_SIMPLE=1 -I. -Ilvgl \
-    $(sdl2-config --cflags) $(pkg-config --cflags freetype2 opusfile wavpack) \
+    $(sdl2-config --cflags) $(pkg-config --cflags freetype2 opusfile wavpack libwebp) \
     -c tests/listeningstats-ui-test.c -o "$output/test.o"
 g++ "$output/test.o" $(find build_host -name '*.o' ! -path 'build_host/gui/library/statspage.o') \
     $(find build_host -name '*.opp') -Wl,--wrap=gui_init $(sdl2-config --libs) \
-    $(pkg-config --libs freetype2 opusfile wavpack) -lpthread -lm -ldl -lasound -o "$output/test"
+    $(pkg-config --libs freetype2 opusfile wavpack libwebp) -lpthread -lm -ldl -lasound -o "$output/test"
 export TZ=Europe/London SONIX_SD_ROOT="$output/card" ORIGINAL_CARD="$output/card"
 export SONIX_CONFIG="$output/settings.ini" SONIX_EBOOK_CONFIG="$output/ebook.ini"
 export SONIX_NO_MOUNT=1 SONIX_NO_SYSSERVER=1 SDL_AUDIODRIVER=dummy SONIX_PANEL=480x800

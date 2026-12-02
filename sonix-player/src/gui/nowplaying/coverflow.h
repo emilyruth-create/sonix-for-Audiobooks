@@ -7,8 +7,8 @@
 
 #include "src/gui/shell/gui.h"
 
-// The album carousel: a column on the portrait display reads as a row when
-// held sideways. The sleeves turn to face the selected record.
+// The album carousel uses a horizontal row in either holding orientation.
+// The sleeves turn to face the selected record.
 //
 // The turn is a projection, not a squeeze: the edge of a turned record that
 // faces AWAY from the middle is as wide as the middle record, the edge facing
@@ -45,6 +45,8 @@ void coverflow_open(void);
 // not a replacement for the list, and it costs a database of decoded covers.
 bool coverflow_enabled(void);
 void coverflow_set_enabled(bool on);
+bool coverflow_portrait(void);
+void coverflow_set_portrait(bool on);
 
 // Puts the pull that opens the carousel on a page's grid -- the object its
 // tiles bubble their presses to. Only the Musica page asks for it. The gesture

@@ -14,11 +14,10 @@
 lv_obj_t *musictiles_screen;
 
 // ---------------------------------------------------------------------------
-// Two lists on one canvas
+// Drag targets on one canvas
 //
-// The tile editor for Music and More: the tiles on the page
-// on top, in their order, the ones left out underneath, a heading each. Each
-// row carries the tile's picture, at half size, and its name.
+// Each destination has a heading and a list of tiles in their saved order.
+// A row shows the tile picture at half size and the translated name.
 //
 // A row is taken by its grip and nowhere else, wears the accent border while it
 // is carried, and an accent rule shows where it would land. Both lists live on
@@ -42,8 +41,7 @@ lv_obj_t *musictiles_screen;
 #define GRIP_SIZE 48
 #define GRIP_SPACE 64
 
-// Either list is a drop target even when it is empty, so neither is ever
-// shorter than one row.
+// Reserve one row as a drop target in an empty group.
 #define LIST_MIN_ROWS 1
 
 // How far the finger has to travel before a release counts as a drop.
@@ -157,7 +155,7 @@ static void drop(tile_editor_t *editor, int index, target_t t) {
 	bool same = t.group == editor->row_group[index];
 	int at = t.at - (same && from < t.at);
 	if ((!same || at != from) && !tile_order_move(editor->order, editor->row_button[index], t.group, at)) {
-		toast_error("musictiles_keep_one");
+		toast_error(editor->order->streaming_container ? "rearrange_streaming_folder" : "musictiles_keep_one");
 	}
 }
 
@@ -347,6 +345,10 @@ lv_obj_t *tile_editor_create(gui_config_t *cfg, tile_order_t *order, const char 
 		editor->headings[TILE_HOME] = make_heading(editor->body, "home", 0);
 	}
 	editor->groups[editor->group_count++] = TILE_VISIBLE;
+	if (order->streaming_container) {
+		editor->groups[editor->group_count++] = TILE_STREAMING;
+		editor->headings[TILE_STREAMING] = make_heading(editor->body, "streaming", 0);
+	}
 	editor->groups[editor->group_count++] = TILE_HIDDEN;
 	editor->headings[TILE_VISIBLE] = make_heading(editor->body, order->default_home ? "more" : "in_use", 0);
 	editor->headings[TILE_HIDDEN] = make_heading(editor->body, "controlcentre_not_in_use", 0);

@@ -35,7 +35,7 @@ static void set_error(const char *what) { snprintf(last_error, sizeof(last_error
 
 void podcast_set_last_error(const char *what) { set_error(what); }
 
-bool podcast_configured(void) { return streamkeys_podcast_key() && streamkeys_podcast_secret(); }
+static bool index_configured(void) { return streamkeys_podcast_key() && streamkeys_podcast_secret(); }
 
 // The ceiling the directory accepts for `max`: a thousand, per its docs. The
 // lists ask for more than one screenful at a time when scrolled to the bottom,
@@ -53,34 +53,36 @@ static const char *api_base(void) { return config_get("podcast", "api_base", POD
 // The table lives here rather than in lang.c because this is its only caller:
 // lang.c works in language names, which is what a menu needs, and teaching it
 // ISO codes for one caller would put weight in the wrong place.
-static const char *interface_language_code(void) {
-	static const struct {
-		const char *name;
-		const char *code;
-	} MAP[] = {
-		{"Italiano", "it"},
-		{"English", "en"},
-		{"Deutsch", "de"},
-		{"Fran\xC3\xA7\x61is", "fr"},
-		{"Espa\xC3\xB1ol", "es"},
-		{"Japanese", "ja"},
-		{"Nederlands", "nl"},
-		{"Polski", "pl"},
-		{"Russian", "ru"},
-		{"Chinese", "zh,zh-cn"},
-		{"Portugu\xC3\xAAs BR", "pt,pt-br"},
-		{"\xC4\x8C"
-		 "e\xC5\xA1tina",
-		 "cs"},
-	};
+static const struct {
+	const char *name;
+	const char *language;
+	const char *storefront;
+} podcast_regions[] = {
+	{"English", "en", "gb"},
+	{"Italiano", "it", "it"},
+	{"Deutsch", "de", "de"},
+	{"Fran\xC3\xA7\x61is", "fr", "fr"},
+	{"Espa\xC3\xB1ol", "es", "es"},
+	{"Japanese", "ja", "jp"},
+	{"Nederlands", "nl", "nl"},
+	{"Polski", "pl", "pl"},
+	{"Russian", "ru", "ru"},
+	{"Chinese", "zh,zh-cn", "tw"},
+	{"Portugu\xC3\xAAs BR", "pt,pt-br", "br"},
+	{"\xC4\x8C" "e\xC5\xA1tina", "cs", "cz"},
+};
+
+static size_t interface_region(void) {
 	const char *current = lang_current();
-	for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++) {
-		if (current && strcmp(current, MAP[i].name) == 0) {
-			return MAP[i].code;
+	for (size_t i = 0; i < sizeof(podcast_regions) / sizeof(podcast_regions[0]); i++) {
+		if (current && strcmp(current, podcast_regions[i].name) == 0) {
+			return i;
 		}
 	}
-	return "en";
+	return 0;
 }
+
+static const char *interface_language_code(void) { return podcast_regions[interface_region()].language; }
 
 // ---------------------------------------------------------------------------
 // the signed request
@@ -288,7 +290,143 @@ static bool looks_like_address(const char *query) {
 	return strncasecmp(query, "http://", 7) == 0 || strncasecmp(query, "https://", 8) == 0;
 }
 
+#define APPLE_SEARCH_MAX 200
+#define APPLE_CHART_MAX 100
+
+static bool apple_get(const char *path, char **body, json_doc_t *doc) {
+	char url[2048];
+	const char *base = config_get("podcast", "apple_base", "https://itunes.apple.com");
+	if (snprintf(url, sizeof(url), "%s%s", base, path) >= (int)sizeof(url)) {
+		set_error(tr("podcast_i_cannot_reach_the_podcast_directory"));
+		return false;
+	}
+	*body = NULL;
+	if (!http_get(url, body, NULL, PODCAST_BODY_MAX, PODCAST_TIMEOUT_SECS)) {
+		const char *why = http_last_error();
+		set_error(why && why[0] ? why : tr("podcast_i_cannot_reach_the_podcast_directory"));
+		free(*body);
+		return false;
+	}
+	if (!json_parse(*body, doc)) {
+		set_error(tr("podcast_directory_unparsable"));
+		free(*body);
+		return false;
+	}
+	set_error(NULL);
+	return true;
+}
+
+static bool read_apple_feed(const json_doc_t *doc, int item, podcast_feed_t *out) {
+	memset(out, 0, sizeof(*out));
+	// Give the decoder one extra byte so an overlong address can be rejected.
+	char url[PODCAST_FEED_URL_MAX + 1];
+	if (!json_obj_str(doc, item, "feedUrl", url, sizeof(url)) ||
+		!looks_like_address(url) || strlen(url) >= sizeof(out->url) ||
+		!json_obj_str(doc, item, "collectionName", out->title, sizeof(out->title)) || !out->title[0]) {
+		return false;
+	}
+	memcpy(out->url, url, strlen(url) + 1);
+	json_obj_str(doc, item, "artistName", out->author, sizeof(out->author));
+	json_obj_str(doc, item, "artworkUrl100", out->image, sizeof(out->image));
+	out->episode_count = (int)json_obj_long(doc, item, "trackCount", 0);
+	out->id = podcastrss_feed_id(out->url);
+	return true;
+}
+
+static int apple_results(const char *path, const long long *chart_ids, int chart_count,
+						 podcast_feed_t *out, int max) {
+	char *body;
+	json_doc_t doc;
+	if (!apple_get(path, &body, &doc)) return -1;
+	int results = json_get(&doc, json_root(&doc), "results");
+	if (results < 0 || doc.toks[results].type != JSON_ARRAY) {
+		set_error(tr("podcast_directory_unparsable"));
+		json_free(&doc);
+		free(body);
+		return -1;
+	}
+	int len = json_len(&doc, results), count = 0;
+	last_raw_count = chart_ids ? chart_count : len;
+
+	// Batch lookup can return shows out of order and include their publishers.
+	int ranked[APPLE_CHART_MAX];
+	if (chart_ids) {
+		for (int i = 0; i < chart_count; i++) ranked[i] = -1;
+		for (int i = 0; i < len; i++) {
+			int item = json_at(&doc, results, i);
+			long long id = json_obj_llong(&doc, item, "collectionId", 0);
+			for (int rank = 0; rank < chart_count; rank++) {
+				if (id == chart_ids[rank]) {
+					ranked[rank] = item;
+					break;
+				}
+			}
+		}
+	}
+	int available = chart_ids ? chart_count : len;
+	for (int i = 0; i < available && count < max; i++) {
+		int item = chart_ids ? ranked[i] : json_at(&doc, results, i);
+		if (item < 0 || !read_apple_feed(&doc, item, &out[count])) continue;
+		bool duplicate = false;
+		for (int j = 0; j < count; j++) {
+			if (out[j].id == out[count].id) {
+				duplicate = true;
+				break;
+			}
+		}
+		if (duplicate) continue;
+		podcastrss_remember(out[count].id, out[count].url);
+		count++;
+	}
+	json_free(&doc);
+	free(body);
+	return count;
+}
+
+static int apple_chart(podcast_feed_t *out, int max) {
+	const char *storefront = podcast_regions[interface_region()].storefront;
+	int limit = max < APPLE_CHART_MAX ? max : APPLE_CHART_MAX;
+	char chart[96];
+	snprintf(chart, sizeof(chart), "/%s/rss/toppodcasts/limit=%d/json", storefront, limit);
+	char *body;
+	json_doc_t doc;
+	if (!apple_get(chart, &body, &doc)) return -1;
+	int feed = json_get(&doc, json_root(&doc), "feed");
+	int entries = json_get(&doc, feed, "entry");
+	if (feed < 0) {
+		set_error(tr("podcast_directory_unparsable"));
+		json_free(&doc);
+		free(body);
+		return -1;
+	}
+
+	long long ids[APPLE_CHART_MAX];
+	int count = 0;
+	int raw_count = json_len(&doc, entries);
+	char lookup[1500];
+	size_t used = (size_t)snprintf(lookup, sizeof(lookup), "/lookup?country=%s&entity=podcast&id=", storefront);
+	for (int i = 0; i < raw_count && count < limit; i++) {
+		int entry = json_at(&doc, entries, i);
+		int attributes = json_get(&doc, json_get(&doc, entry, "id"), "attributes");
+		char digits[16];
+		if (!json_obj_str(&doc, attributes, "im:id", digits, sizeof(digits))) continue;
+		char *end;
+		long long id = strtoll(digits, &end, 10);
+		if (*end || id <= 0) continue;
+		int written = snprintf(lookup + used, sizeof(lookup) - used, "%s%lld", count ? "," : "", id);
+		if (written < 0 || (size_t)written >= sizeof(lookup) - used) break;
+		used += (size_t)written;
+		ids[count++] = id;
+	}
+	json_free(&doc);
+	free(body);
+	int n = count ? apple_results(lookup, ids, count, out, max) : 0;
+	last_raw_count = raw_count;
+	return n;
+}
+
 int podcast_search(const char *query, podcast_feed_t *out, int max) {
+	last_raw_count = 0;
 	if (!query || !query[0] || !out || max <= 0) {
 		return -1;
 	}
@@ -296,7 +434,7 @@ int podcast_search(const char *query, podcast_feed_t *out, int max) {
 	// read otherwise.
 	if (looks_like_address(query)) {
 		last_raw_count = 1;
-		if (podcast_configured() && podcast_feed_by_url(query, out) > 0) {
+		if (index_configured() && podcast_feed_by_url(query, out) > 0) {
 			return 1;
 		}
 		if (!podcastrss_read_feed(query, out)) {
@@ -309,6 +447,12 @@ int podcast_search(const char *query, podcast_feed_t *out, int max) {
 	http_url_encode(query, encoded, sizeof(encoded));
 
 	char path[640];
+	if (!index_configured()) {
+		const char *storefront = podcast_regions[interface_region()].storefront;
+		snprintf(path, sizeof(path), "/search?country=%s&media=podcast&entity=podcast&limit=%d&term=%s",
+				 storefront, max < APPLE_SEARCH_MAX ? max : APPLE_SEARCH_MAX, encoded);
+		return apple_results(path, NULL, 0, out, max);
+	}
 	// No `clean`: it would drop podcasts marked explicit, which is not the
 	// player's choice to make for the listener.
 	snprintf(path, sizeof(path), "/search/byterm?q=%s&max=%d", encoded, max > PODCAST_API_MAX ? PODCAST_API_MAX : max);
@@ -316,9 +460,11 @@ int podcast_search(const char *query, podcast_feed_t *out, int max) {
 }
 
 int podcast_trending(podcast_feed_t *out, int max) {
+	last_raw_count = 0;
 	if (!out || max <= 0) {
 		return -1;
 	}
+	if (!index_configured()) return apple_chart(out, max);
 	char path[128];
 	// The interface language alone, not ",en": with English appended the chart
 	// filled up with American podcasts, which always trend, and the requested
@@ -351,7 +497,14 @@ int podcast_episodes(long long feed_id, podcast_episode_t *out, int max) {
 	}
 	if (podcastrss_is_id(feed_id)) {
 		rss_find(feed_id);
-		return podcastrss_episodes(feed_id, out, max, &last_raw_count);
+		int n = podcastrss_episodes(feed_id, out, max, &last_raw_count);
+		char url[PODCAST_FEED_URL_MAX];
+		char saved[PODCAST_FEED_URL_MAX];
+		if (n > 0 && podcastrss_url_for(feed_id, url, sizeof(url)) &&
+			!podcastsubs_address(feed_id, saved, sizeof(saved))) {
+			podcastsubs_keep_address(feed_id, url);
+		}
+		return n;
 	}
 	char path[128];
 	snprintf(path, sizeof(path), "/episodes/byfeedid?id=%lld&max=%d", feed_id,
@@ -399,6 +552,7 @@ int podcast_feed_by_url(const char *url, podcast_feed_t *out) {
 	if (!url || !url[0] || !out) {
 		return -1;
 	}
+	if (!index_configured()) return 0;
 	char encoded[1200];
 	http_url_encode(url, encoded, sizeof(encoded));
 	char path[1300];

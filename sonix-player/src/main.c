@@ -2287,9 +2287,14 @@ int main(int argc, char **argv) {
 		snprintf(db_path, sizeof(db_path), "%s/.local/audiobooks.db", db_root);
 		audiobookdb_open(db_path);
 
-		// And the radio's own: the starred stations and the last few played.
-		radio_store_open(db_root);
 	}
+
+	// Radio can play without a card and keeps a store beside the settings.
+#ifdef HOST_BUILD
+	radio_store_open(gui_cfg.sd_root_path);
+#else
+	radio_store_open(storage_card_attached() ? gui_cfg.sd_root_path : NULL);
+#endif
 
 	// TLS, so an https:// station can be opened at all. Warmed up here rather
 	// than on first use for two reasons: the first call parses a ~200 KB

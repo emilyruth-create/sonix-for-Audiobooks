@@ -176,6 +176,7 @@ static int album_count;
 static int32_t scroll;
 static int32_t scroll_max;
 static int centre;
+static bool portrait;
 static int mid_x;
 static int mid_y;
 static int pitch_far;
@@ -215,6 +216,17 @@ static uint32_t timing_max;
 // ---------------------------------------------------------------------------
 // the setting
 // ---------------------------------------------------------------------------
+
+static void sheet_layout(void);
+
+bool coverflow_portrait(void) {
+	return config_get_int("library", "coverflow_portrait", 0) != 0;
+}
+
+void coverflow_set_portrait(bool on) {
+	config_set_int("library", "coverflow_portrait", on);
+	config_save();
+}
 
 bool coverflow_enabled(void) {
 	if (!enabled_loaded) {
@@ -352,20 +364,26 @@ static void warp_square(const uint16_t *src, int height, bool near_bottom, uint8
 		}
 
 		const uint16_t *srow = src + (size_t)line * W;
-		uint16_t *drgb = (uint16_t *)dst + (size_t)y * W;
+		uint16_t *drgb = (uint16_t *)dst + (portrait ? y : y * W);
+		int pixel_step = portrait ? height : 1;
 		uint8_t *dalpha = dst + rgb_bytes + (size_t)y * W;
-		memset(dalpha, 0, (size_t)x0);
-		memset(dalpha + x0, 0xFF, (size_t)width);
-		memset(dalpha + x0 + width, 0, (size_t)(W - x0 - width));
+		if (portrait) {
+			for (int x = 0; x < W; x++) dst[rgb_bytes + x * height + y] = 0;
+			for (int x = x0; x < x0 + width; x++) dst[rgb_bytes + x * height + y] = 255;
+		} else {
+			memset(dalpha, 0, (size_t)x0);
+			memset(dalpha + x0, 0xFF, (size_t)width);
+			memset(dalpha + x0 + width, 0, (size_t)(W - x0 - width));
+		}
 
 		// The fraction of a pixel the shape overhangs by, one on each side.
 		uint8_t soft = (uint8_t)(edge * 255 / 32);
 		if (soft) {
 			if (x0 > 0) {
-				dalpha[x0 - 1] = soft;
+				dst[rgb_bytes + (portrait ? (x0 - 1) * height + y : y * W + x0 - 1)] = soft;
 			}
 			if (x0 + width < W) {
-				dalpha[x0 + width] = soft;
+				dst[rgb_bytes + (portrait ? (x0 + width) * height + y : y * W + x0 + width)] = soft;
 			}
 		}
 
@@ -374,18 +392,18 @@ static void warp_square(const uint16_t *src, int height, bool near_bottom, uint8
 		// width and that source row.
 		int32_t step = (int32_t)(((int64_t)W << 16) / width);
 		int32_t u = step / 2;
-		uint16_t *d = drgb + x0;
+		uint16_t *d = drgb + x0 * pixel_step;
 		for (int x = 0; x < width; x++) {
 			int sx = u >> 16;
 			u += step;
 			if (sx >= W) {
 				sx = W - 1;
 			}
-			uint16_t c = srow[sx];
+			uint16_t c = portrait ? src[sx * W + line] : srow[sx];
 			unsigned r = (((c >> 11) & 0x1Fu) * shade) >> 8;
 			unsigned g = (((c >> 5) & 0x3Fu) * shade) >> 8;
 			unsigned b = ((c & 0x1Fu) * shade) >> 8;
-			d[x] = (uint16_t)((r << 11) | (g << 5) | b);
+			d[x * pixel_step] = (uint16_t)((r << 11) | (g << 5) | b);
 		}
 
 		// The two soft pixels take the colour of the one beside them: their
@@ -393,10 +411,10 @@ static void warp_square(const uint16_t *src, int height, bool near_bottom, uint8
 		// dark fringe all the way down both sides.
 		if (soft) {
 			if (x0 > 0) {
-				drgb[x0 - 1] = d[0];
+				drgb[(x0 - 1) * pixel_step] = d[0];
 			}
 			if (x0 + width < W) {
-				drgb[x0 + width] = d[width - 1];
+				drgb[(x0 + width) * pixel_step] = d[(width - 1) * pixel_step];
 			}
 		}
 	}
@@ -426,7 +444,7 @@ static void face_fill(uint16_t *face, lv_color_t colour) {
 // Rotate the original pixels a quarter-turn counterclockwise as they are
 // printed onto the face. A moving sleeve can then read consecutive rows.
 static uint16_t *face_pixel(uint16_t *face, int x, int y) {
-	return face + (size_t)(CF_MID_W - 1 - x) * CF_MID_W + y;
+	return face + (portrait ? (size_t)y * CF_MID_W + x : (size_t)(CF_MID_W - 1 - x) * CF_MID_W + y);
 }
 
 // Lays an ARGB8888 glyph (which is what every icon in this player is) over the
@@ -637,16 +655,16 @@ static void slot_turn(int i, int height) {
 		height = slot->warp_max_h;
 	}
 	if (slot->warp_h != height) {
-		warp_square((const uint16_t *)slot->face, height, i <= CF_BEFORE, slot->warp);
+		warp_square((const uint16_t *)slot->face, height, (i <= CF_BEFORE) != portrait, slot->warp);
 		slot->warp_h = height;
 	} else if (slot->warp_dsc.data == slot->warp) {
 		return;
 	}
 	slot->warp_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
 	slot->warp_dsc.header.cf = LV_COLOR_FORMAT_RGB565A8;
-	slot->warp_dsc.header.w = CF_MID_W;
-	slot->warp_dsc.header.h = height;
-	slot->warp_dsc.header.stride = CF_MID_W * 2;
+	slot->warp_dsc.header.w = portrait ? height : CF_MID_W;
+	slot->warp_dsc.header.h = portrait ? CF_MID_W : height;
+	slot->warp_dsc.header.stride = slot->warp_dsc.header.w * 2;
 	slot->warp_dsc.data_size = (uint32_t)CF_MID_W * height * 3;
 	slot->warp_dsc.data = slot->warp;
 	// The image cache is off in this build (LV_CACHE_DEF_SIZE is 0), so the same
@@ -720,8 +738,9 @@ static void slot_bind(int i) {
 	if (slot->warp_h > 0) {
 		height = slot->warp_h;
 	}
-	int y = mid_y + place_offset(d) - height / 2;
-	lv_obj_set_pos(slot->image, mid_x - CF_MID_W / 2, y);
+	int offset = (portrait ? -place_offset(d) : place_offset(d)) - height / 2;
+	lv_obj_set_pos(slot->image, portrait ? mid_x + offset : mid_x - CF_MID_W / 2,
+				   portrait ? mid_y - CF_MID_W / 2 : mid_y + offset);
 	if (i != CF_BEFORE || (!flipping && !flipped)) {
 		lv_image_set_scale(slot->image, place_scale(fold));
 	}
@@ -1027,7 +1046,7 @@ static void back_row_release(cf_back_row_t *row) {
 
 // Keep the visible rows and a small lookahead in panel-native pixels.
 static void back_cache_rows(void) {
-	if (back_caching) {
+	if (portrait || back_caching) {
 		return;
 	}
 	back_caching = true;
@@ -1090,7 +1109,7 @@ static bool track_fill_cb(const char *name, const char *path, const char *artist
 
 	lv_obj_t *row = lv_obj_create(back_list);
 	lv_obj_remove_style_all(row);
-	lv_obj_set_size(row, CF_BACK_ROW_H, lv_pct(100));
+	lv_obj_set_size(row, portrait ? lv_pct(100) : CF_BACK_ROW_H, portrait ? CF_BACK_ROW_H : lv_pct(100));
 	lv_obj_set_style_radius(row, 8, 0);
 	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
 	lv_obj_set_scrollable(row, false);
@@ -1107,7 +1126,8 @@ static bool track_fill_cb(const char *name, const char *path, const char *artist
 	lv_obj_set_style_pad_column(text, 12, 0);
 	lv_obj_set_scrollable(text, false);
 	lv_obj_set_clickable(text, false);
-	back_rotate_text(text, 0);
+	if (portrait) lv_obj_center(text);
+	else back_rotate_text(text, 0);
 	cached->image = lv_image_create(row);
 	lv_obj_set_clickable(cached->image, false);
 	lv_obj_center(cached->image);
@@ -1136,11 +1156,11 @@ static bool track_fill_cb(const char *name, const char *path, const char *artist
 	// travels with it and needs no second pass over the list.
 	lv_obj_t *sep = lv_obj_create(row);
 	lv_obj_remove_style_all(sep);
-	lv_obj_set_size(sep, 1, lv_pct(100));
+	lv_obj_set_size(sep, portrait ? lv_pct(100) : 1, portrait ? 1 : lv_pct(100));
 	lv_obj_set_style_bg_color(sep, theme()->text_secondary, 0);
 	lv_obj_set_style_bg_opa(sep, LV_OPA_20, 0);
 	lv_obj_set_ignore_layout(sep, true);
-	lv_obj_align(sep, LV_ALIGN_RIGHT_MID, 0, 0);
+	lv_obj_align(sep, portrait ? LV_ALIGN_BOTTOM_MID : LV_ALIGN_RIGHT_MID, 0, 0);
 	return true;
 }
 
@@ -1201,6 +1221,15 @@ static void back_fill(const char *album) {
 
 	lv_obj_update_layout(back_body);
 	int header_width = lv_obj_get_height(back_body);
+	if (portrait) {
+		int list_h = LV_MIN(fill.written * CF_BACK_ROW_H, sheet_h - header_width - 140);
+		lv_obj_set_size(back_card, back_width, header_width + list_h + 2 * CF_BACK_PAD);
+		lv_obj_align(back_body, LV_ALIGN_TOP_MID, 0, CF_BACK_PAD);
+		lv_obj_set_size(back_list, back_width - 2 * CF_BACK_PAD, list_h);
+		lv_obj_align(back_list, LV_ALIGN_TOP_MID, 0, header_width + CF_BACK_PAD);
+		lv_obj_scroll_to_y(back_list, 0, LV_ANIM_OFF);
+		return;
+	}
 	int list_width = LV_MIN(fill.written * CF_BACK_ROW_H, LV_MIN(CF_BACK_LIST_MAX, sheet_w - 134));
 	int width = LV_MAX(CF_BACK_H_MIN, header_width + list_width + 2 * CF_BACK_PAD);
 	int left = (width - header_width - list_width) / 2;
@@ -1228,6 +1257,7 @@ static void card_turn_release(void) {
 
 // Take one snapshot of the already sideways card for the width animation.
 static bool card_turn_prepare(void) {
+	if (portrait) return false;
 	lv_obj_set_hidden(back_card, false);
 	back_turn_snapshot = lv_snapshot_take(back_card, LV_COLOR_FORMAT_ARGB8888);
 	if (back_turn_snapshot) {
@@ -1273,7 +1303,8 @@ static void card_width_cb(void *obj, int32_t width) {
 static void record_width_cb(void *obj, int32_t v) {
 	lv_obj_t *image = (lv_obj_t *)obj;
 	// LVGL reserves zero as a special value. One is effectively edge-on.
-	lv_image_set_scale_y(image, LV_MAX(1, v));
+	if (portrait) lv_image_set_scale_x(image, LV_MAX(1, v));
+	else lv_image_set_scale_y(image, LV_MAX(1, v));
 }
 
 static void back_grown_cb(lv_anim_t *a) {
@@ -1480,6 +1511,7 @@ static bool sheet_prepare(void) {
 	if (sheet_ready) {
 		return true;
 	}
+	if (portrait != coverflow_portrait()) sheet_layout();
 	if (!library_is_open()) {
 		gui_notify_no_card();
 		return false;
@@ -1739,7 +1771,7 @@ static void column_drag_cb(lv_event_t *e) {
 		drag = (cf_drag_t){
 			.start = point,
 			.scroll_at_press = scroll,
-			.last_axis = point.y,
+			.last_axis = portrait ? -point.x : point.y,
 			.last_motion_at = now,
 			.tracking = album_count > 0 && !flipped && !flipping,
 		};
@@ -1754,13 +1786,14 @@ static void column_drag_cb(lv_event_t *e) {
 		return;
 	}
 
-	int along = point.y - drag.start.y;
-	int across = point.x - drag.start.x;
+	int axis = portrait ? -point.x : point.y;
+	int along = axis - (portrait ? -drag.start.x : drag.start.y);
+	int across = portrait ? point.y - drag.start.y : point.x - drag.start.x;
 	if (!drag.engaged && abs(along) >= CF_DRAG_COMMIT_PX && abs(along) > abs(across)) {
 		drag.engaged = true;
 	}
 	if (drag.engaged) {
-		sample_motion(&drag, point.y, now);
+		sample_motion(&drag, axis, now);
 		scroll_set(drag.scroll_at_press + (int64_t)along * CF_ONE / CF_STEP_PX);
 	}
 
@@ -1998,21 +2031,38 @@ static void refresh_theme(void) {
 }
 
 static void sheet_layout(void) {
-	int artwork_margin = 46;
-	int viewport_h = sheet_h - 2 * artwork_margin;
-	lv_obj_set_size(viewport, sheet_w * 74 / 100, viewport_h);
-	lv_obj_set_pos(viewport, 0, artwork_margin);
-	mid_x = sheet_w * 38 / 100;
-	mid_y = viewport_h / 2;
-	pitch_far = LV_CLAMP(30, (mid_y - CF_PITCH_NEAR - CF_LEAN_H / 2 - 6) / (CF_BEFORE - 1), CF_PITCH_FAR_MAX);
+	portrait = coverflow_portrait();
+	back_width = LV_MIN(CF_BACK_W_MAX, portrait ? sheet_w - 64 : sheet_h - 96);
+	lv_obj_set_width(back_body, back_width - 2 * CF_BACK_PAD);
+	lv_obj_set_flex_flow(back_list, portrait ? LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
+	lv_obj_set_scroll_dir(back_list, portrait ? LV_DIR_VER : LV_DIR_HOR);
+	if (portrait) {
+		const int artwork_top = LV_MAX(CF_BAR_HIT_H, sheet_h / 3 - CF_MID_W / 2);
+		lv_obj_set_size(viewport, sheet_w, CF_MID_W * 116 / 100 + 12);
+		lv_obj_set_pos(viewport, 0, artwork_top);
+		mid_x = sheet_w / 2;
+		mid_y = (CF_MID_W * 116 / 100 + 12) / 2;
+		pitch_far = 45;
+		lv_obj_set_width(caption, sheet_w - 48);
+		lv_obj_align(caption, LV_ALIGN_TOP_MID, 0, artwork_top + 2 * mid_y + 8);
+		lv_obj_set_style_transform_rotation(caption, 0, 0);
+	} else {
+		int artwork_margin = 46;
+		int viewport_h = sheet_h - 2 * artwork_margin;
+		lv_obj_set_size(viewport, sheet_w * 74 / 100, viewport_h);
+		lv_obj_set_pos(viewport, 0, artwork_margin);
+		mid_x = sheet_w * 38 / 100;
+		mid_y = viewport_h / 2;
+		pitch_far = LV_CLAMP(30, (mid_y - CF_PITCH_NEAR - CF_LEAN_H / 2 - 6) / (CF_BEFORE - 1), CF_PITCH_FAR_MAX);
 
-	// In the sideways view this sits below the centered sleeve, with the
-	// name above the artist. The grabber and the sheet keep their own axes.
-	lv_obj_set_width(caption, viewport_h);
-	lv_obj_align(caption, LV_ALIGN_CENTER, sheet_w * 31 / 100, 0);
-	lv_obj_set_style_transform_pivot_x(caption, lv_pct(50), 0);
-	lv_obj_set_style_transform_pivot_y(caption, lv_pct(50), 0);
-	lv_obj_set_style_transform_rotation(caption, -900, 0);
+		// In the sideways view this sits below the centered sleeve, with the
+		// name above the artist. The grabber and the sheet keep their own axes.
+		lv_obj_set_width(caption, viewport_h);
+		lv_obj_align(caption, LV_ALIGN_CENTER, sheet_w * 31 / 100, 0);
+		lv_obj_set_style_transform_pivot_x(caption, lv_pct(50), 0);
+		lv_obj_set_style_transform_pivot_y(caption, lv_pct(50), 0);
+		lv_obj_set_style_transform_rotation(caption, -900, 0);
+	}
 	lv_obj_set_style_text_align(title_label, LV_TEXT_ALIGN_CENTER, 0);
 	lv_obj_set_style_text_align(artist_label, LV_TEXT_ALIGN_CENTER, 0);
 	lv_obj_set_style_max_height(title_label, lv_font_get_line_height(&font_ui_24_bold), 0);

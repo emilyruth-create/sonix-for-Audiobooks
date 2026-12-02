@@ -1077,7 +1077,7 @@ static void refresh_hero(page_t *p) {
 		lv_obj_set_hidden(p->hero_author, !open_feed.author[0]);
 	} else {
 		refresh_counts_card(p);
-		bool online = open_show.feed_id > 0 && podcast_configured();
+		bool online = open_show.feed_id > 0;
 		lv_obj_set_hidden(p->online_row, !online);
 	}
 	lv_obj_set_hidden(p->resume_btn, !p->has_resume);

@@ -372,9 +372,11 @@ static void *worker(void *arg) {
 		slot->running = true;
 		pthread_mutex_unlock(&lock);
 
-		cover_image_t image;
+		cover_image_t image = {0};
 		bool found;
-		if (index >= COVERLOADER_COVERFLOW_BASE && index < COVERLOADER_COVERFLOW_BASE + COVERLOADER_COVERFLOW_COUNT) {
+		if (index == COVERLOADER_RADIO_FAVICON) {
+			found = cover_load_image_file(path, size, size, COVER_FIT_CONTAIN, &image);
+		} else if (index >= COVERLOADER_COVERFLOW_BASE && index < COVERLOADER_COVERFLOW_BASE + COVERLOADER_COVERFLOW_COUNT) {
 			cover_album_thumb(path, &image);
 			found = image.pixels != NULL;
 		} else if (index >= COVERLOADER_AUDIOBOOKS_BASE &&

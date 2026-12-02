@@ -2,8 +2,11 @@
 #include "radio.h"
 
 #include <errno.h>
+#include <inttypes.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -16,6 +19,7 @@
 #include "src/system/audio/eq.h"
 #include "src/system/core/config.h"
 #include "src/system/decode/aacdec.h"
+#include "src/system/image/webp_signature.h"
 #include "src/system/net/hls.h"
 #include "src/system/net/http.h"
 #include "src/system/core/lang.h"
@@ -273,6 +277,24 @@ static void json_string(const char *obj, const char *obj_end, const char *key, c
 	out[n] = '\0';
 }
 
+static bool json_coordinate(const char *obj, const char *end, const char *key, double limit, double *out) {
+	char value[32];
+	json_string(obj, end, key, value, sizeof(value));
+	char *tail;
+	double number = strtod(value, &tail);
+	if (tail == value || *tail || !isfinite(number) || fabs(number) > limit) return false;
+	*out = number;
+	return true;
+}
+
+static void station_uuid_for_url(radio_station_t *station, const char *prefix) {
+	uint64_t hash = UINT64_C(14695981039346656037);
+	for (const unsigned char *p = (const unsigned char *)station->url; *p; p++) {
+		hash = (hash ^ *p) * UINT64_C(1099511628211);
+	}
+	snprintf(station->uuid, sizeof(station->uuid), "%s:%016" PRIx64, prefix, hash);
+}
+
 static int json_int(const char *obj, const char *obj_end, const char *key) {
 	char buf[32];
 	json_string(obj, obj_end, key, buf, sizeof(buf));
@@ -387,7 +409,7 @@ static const struct {
 	{"VI", "US Virgin Islands"},	{"VN", "Vietnam"},
 };
 
-static void country_label(const char *name, const char *code, char *out, size_t size) {
+void radio_country_label(const char *name, const char *code, char *out, size_t size) {
 	for (size_t i = 0; i < sizeof(COUNTRY_NAMES) / sizeof(COUNTRY_NAMES[0]); i++) {
 		if (strcasecmp(code, COUNTRY_NAMES[i].code) == 0) {
 			snprintf(out, size, "%s", COUNTRY_NAMES[i].name);
@@ -434,7 +456,7 @@ static int parse_terms(const char *json, radio_browse_t kind, radio_term_t *out,
 		if (kind == RADIO_BROWSE_COUNTRIES) {
 			char code[8];
 			json_string(obj, end, "iso_3166_1", code, sizeof(code));
-			country_label(t->name, code, t->label, sizeof(t->label));
+			radio_country_label(t->name, code, t->label, sizeof(t->label));
 		} else {
 			snprintf(t->label, sizeof(t->label), "%s", t->name);
 		}
@@ -481,6 +503,12 @@ static int parse_stations(const char *json, radio_station_t *out, int max, int *
 
 		json_string(obj, end, "favicon", s->favicon, sizeof(s->favicon));
 		json_string(obj, end, "countrycode", s->country, sizeof(s->country));
+		json_string(obj, end, "country", s->country_name, sizeof(s->country_name));
+		json_string(obj, end, "state", s->region, sizeof(s->region));
+		if (strcmp(s->region, "null") == 0) s->region[0] = '\0';
+		s->has_coordinates = json_coordinate(obj, end, "geo_lat", 90, &s->latitude) &&
+							 json_coordinate(obj, end, "geo_long", 180, &s->longitude);
+		if (!s->uuid[0]) station_uuid_for_url(s, "url");
 		json_string(obj, end, "tags", s->tags, sizeof(s->tags));
 		json_string(obj, end, "codec", s->codec, sizeof(s->codec));
 		s->bitrate = json_int(obj, end, "bitrate");
@@ -798,6 +826,7 @@ const char *radio_station_problem(const radio_station_t *station) {
 
 static pthread_mutex_t store_lock = PTHREAD_MUTEX_INITIALIZER;
 static sqlite3 *store;
+static atomic_uint store_serial;
 // The file the store was opened from, and which file that was.
 static char store_path[512];
 static file_identity_t store_identity;
@@ -806,7 +835,7 @@ static const char *const STORE_SCHEMA[] = {
 	"CREATE TABLE IF NOT EXISTS FAVOURITES ("
 	" uuid TEXT PRIMARY KEY, name TEXT, url TEXT, favicon TEXT,"
 	" codec TEXT, bitrate INTEGER, country TEXT, tags TEXT,"
-	" added INTEGER)",
+	" country_name TEXT, latitude REAL, longitude REAL, region TEXT, added INTEGER)",
 
 	// One row per station, not one per play: the same station listened to
 	// twice is one entry that moves back to the top, which is what "recent"
@@ -814,7 +843,7 @@ static const char *const STORE_SCHEMA[] = {
 	"CREATE TABLE IF NOT EXISTS RECENT ("
 	" uuid TEXT PRIMARY KEY, name TEXT, url TEXT, favicon TEXT,"
 	" codec TEXT, bitrate INTEGER, country TEXT, tags TEXT,"
-	" played INTEGER)",
+	" country_name TEXT, latitude REAL, longitude REAL, region TEXT, played INTEGER)",
 
 	"CREATE INDEX IF NOT EXISTS RECENT_PLAYED ON RECENT(played DESC)",
 };
@@ -836,75 +865,109 @@ static bool store_exec(const char *sql) {
 // database, so nothing else has to be told where the card is.
 static char store_root[256];
 
-bool radio_store_open(const char *sd_root) {
-	if (sd_root && *sd_root) {
-		snprintf(store_root, sizeof(store_root), "%s", sd_root);
-	}
-
-	pthread_mutex_lock(&store_lock);
-
-	if (store) {
-		pthread_mutex_unlock(&store_lock);
-		return true;
-	}
-	if (!sd_root || !*sd_root) {
-		pthread_mutex_unlock(&store_lock);
-		return false;
-	}
-
-	char path[512];
-	snprintf(path, sizeof(path), "%s/.local/radio.db", sd_root);
-
-	if (sqlite3_open(path, &store) != SQLITE_OK) {
-		fprintf(stderr, "radio: cannot open %s: %s\n", path, sqlite3_errmsg(store));
-		sqlite3_close(store);
-		store = NULL;
-		pthread_mutex_unlock(&store_lock);
-		return false;
-	}
-
-	// The card is slow and can be pulled at any moment; the same settings the
-	// music library uses, and for the same reasons.
-	store_exec("PRAGMA synchronous=NORMAL");
-	store_exec("PRAGMA journal_mode=TRUNCATE");
-	store_exec("PRAGMA cache_size=-64");
-
+static bool store_prepare_schema(void) {
 	for (size_t i = 0; i < sizeof(STORE_SCHEMA) / sizeof(STORE_SCHEMA[0]); i++) {
-		store_exec(STORE_SCHEMA[i]);
+		if (!store_exec(STORE_SCHEMA[i])) return false;
+	}
+	const char *const tables[] = {"FAVOURITES", "RECENT"};
+	const char *const columns[] = {"country_name", "latitude", "longitude", "region"};
+	const char *const types[] = {"TEXT", "REAL", "REAL", "TEXT"};
+	for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++) {
+		char sql[160];
+		for (size_t c = 0; c < sizeof(columns) / sizeof(columns[0]); c++) {
+			snprintf(sql, sizeof(sql), "SELECT %s FROM %s LIMIT 0", columns[c], tables[t]);
+			sqlite3_stmt *stmt = NULL;
+			int result = sqlite3_prepare_v2(store, sql, -1, &stmt, NULL);
+			sqlite3_finalize(stmt);
+			if (result == SQLITE_OK) continue;
+			snprintf(sql, sizeof(sql), "ALTER TABLE %s ADD COLUMN %s %s", tables[t], columns[c], types[c]);
+			if (!store_exec(sql)) return false;
+		}
+	}
+	return true;
+}
+
+unsigned radio_store_serial(void) {
+	return atomic_load_explicit(&store_serial, memory_order_relaxed);
+}
+
+static void store_changed(void) {
+	atomic_fetch_add_explicit(&store_serial, 1, memory_order_relaxed);
+}
+
+static void store_close(void) {
+	if (store) sqlite3_close(store);
+	store = NULL;
+	store_path[0] = '\0';
+}
+
+static bool store_open_file(const char *path) {
+	if (sqlite3_open(path, &store) == SQLITE_OK && sqlite3_db_readonly(store, "main") == 0) {
+		sqlite3_busy_timeout(store, 500);
+		store_exec("PRAGMA synchronous=NORMAL");
+		store_exec("PRAGMA journal_mode=TRUNCATE");
+		store_exec("PRAGMA cache_size=-64");
+		if (store_prepare_schema()) {
+			snprintf(store_path, sizeof(store_path), "%s", path);
+			file_identity_read(path, &store_identity);
+			printf("radio: %s open\n", path);
+			return true;
+		}
+	}
+	fprintf(stderr, "radio: cannot use %s: %s\n", path, sqlite3_errmsg(store));
+	store_close();
+	return false;
+}
+
+// Called with store_lock held. Close the card handle before unmounting and
+// keep Radio available using the writable settings directory in the meantime.
+static bool store_open(const char *sd_root) {
+	store_close();
+	snprintf(store_root, sizeof(store_root), "%s", sd_root ? sd_root : "");
+
+	char path[sizeof(store_path)];
+	if (store_root[0]) {
+		snprintf(path, sizeof(path), "%s/.local", store_root);
+		mkdir(path, 0777);
+		snprintf(path, sizeof(path), "%s/.local/radio.db", store_root);
+		if (store_open_file(path)) return true;
 	}
 
-	snprintf(store_path, sizeof(store_path), "%s", path);
-	file_identity_read(path, &store_identity);
+	const char *settings = config_path();
+	if (settings && *settings) {
+		const char *slash = strrchr(settings, '/');
+		int dir_len = slash ? (int)(slash - settings) + 1 : 0;
+		int len = snprintf(path, sizeof(path), "%.*sradio-fallback.db", dir_len, settings);
+		if (len > 0 && len < (int)sizeof(path) && store_open_file(path)) return true;
+	}
 
-	printf("radio: %s open\n", path);
+	if (sqlite3_open(":memory:", &store) == SQLITE_OK && store_prepare_schema()) return true;
+	store_close();
+	return false;
+}
+
+bool radio_store_open(const char *sd_root) {
+	pthread_mutex_lock(&store_lock);
+	bool ok = store_open(sd_root);
+	store_changed();
 	pthread_mutex_unlock(&store_lock);
-	return true;
+	return ok;
 }
 
 void radio_store_reopen_if_replaced(void) {
 	pthread_mutex_lock(&store_lock);
-	bool replaced = store && store_path[0] && file_identity_changed(store_path, &store_identity);
-	pthread_mutex_unlock(&store_lock);
-	if (!replaced || !store_root[0]) {
-		return;
+	if (store_path[0] && file_identity_changed(store_path, &store_identity)) {
+		char root[sizeof(store_root)];
+		snprintf(root, sizeof(root), "%s", store_root);
+		store_open(root);
+		store_changed();
 	}
-
-	printf("radio: %s was deleted or replaced; opening it again\n", store_path);
-	radio_store_close();
-	char dir[sizeof(store_root) + 16];
-	snprintf(dir, sizeof(dir), "%s/.local", store_root);
-	mkdir(dir, 0777);
-	char root[sizeof(store_root)];
-	snprintf(root, sizeof(root), "%s", store_root);
-	radio_store_open(root);
+	pthread_mutex_unlock(&store_lock);
 }
 
 void radio_store_close(void) {
 	pthread_mutex_lock(&store_lock);
-	if (store) {
-		sqlite3_close(store);
-		store = NULL;
-	}
+	store_close();
 	pthread_mutex_unlock(&store_lock);
 }
 
@@ -935,23 +998,34 @@ static void station_from_row(sqlite3_stmt *stmt, radio_station_t *out) {
 	if ((text = (const char *)sqlite3_column_text(stmt, 7))) {
 		snprintf(out->tags, sizeof(out->tags), "%s", text);
 	}
+	if ((text = (const char *)sqlite3_column_text(stmt, 8))) {
+		snprintf(out->country_name, sizeof(out->country_name), "%s", text);
+	}
+	out->has_coordinates = sqlite3_column_type(stmt, 9) != SQLITE_NULL &&
+						   sqlite3_column_type(stmt, 10) != SQLITE_NULL;
+	out->latitude = sqlite3_column_double(stmt, 9);
+	out->longitude = sqlite3_column_double(stmt, 10);
+	if ((text = (const char *)sqlite3_column_text(stmt, 11))) {
+		snprintf(out->region, sizeof(out->region), "%s", text);
+	}
+	if (strncmp(out->uuid, "txt:", 4) == 0) station_uuid_for_url(out, "txt");
 }
 
 // INSERT OR REPLACE into whichever table, with `stamp` in the last column.
-static void store_put(const char *table, const char *stamp_column, const radio_station_t *s) {
+static bool store_put(const char *table, const char *stamp_column, const radio_station_t *s) {
 	if (!store || !s || !s->uuid[0]) {
-		return;
+		return false;
 	}
 
 	char sql[256];
 	snprintf(sql, sizeof(sql),
-			 "INSERT OR REPLACE INTO %s (uuid,name,url,favicon,codec,bitrate,country,tags,%s)"
-			 " VALUES (?,?,?,?,?,?,?,?,?)",
+			 "INSERT OR REPLACE INTO %s (uuid,name,url,favicon,codec,bitrate,country,tags,country_name,latitude,longitude,region,%s)"
+			 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			 table, stamp_column);
 
 	sqlite3_stmt *stmt = NULL;
 	if (sqlite3_prepare_v2(store, sql, -1, &stmt, NULL) != SQLITE_OK) {
-		return;
+		return false;
 	}
 
 	sqlite3_bind_text(stmt, 1, s->uuid, -1, SQLITE_TRANSIENT);
@@ -962,10 +1036,17 @@ static void store_put(const char *table, const char *stamp_column, const radio_s
 	sqlite3_bind_int(stmt, 6, s->bitrate);
 	sqlite3_bind_text(stmt, 7, s->country, -1, SQLITE_TRANSIENT);
 	sqlite3_bind_text(stmt, 8, s->tags, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int64(stmt, 9, (sqlite3_int64)time(NULL));
+	sqlite3_bind_text(stmt, 9, s->country_name, -1, SQLITE_TRANSIENT);
+	if (s->has_coordinates) {
+		sqlite3_bind_double(stmt, 10, s->latitude);
+		sqlite3_bind_double(stmt, 11, s->longitude);
+	}
+	sqlite3_bind_text(stmt, 12, s->region, -1, SQLITE_TRANSIENT);
+	sqlite3_bind_int64(stmt, 13, (sqlite3_int64)time(NULL));
 
-	sqlite3_step(stmt);
+	bool ok = sqlite3_step(stmt) == SQLITE_DONE;
 	sqlite3_finalize(stmt);
+	return ok;
 }
 
 // The n-th row of `table` in `order`, or false when there is no such row.
@@ -976,7 +1057,7 @@ static bool store_get(const char *table, const char *order, int index, radio_sta
 
 	char sql[256];
 	snprintf(sql, sizeof(sql),
-			 "SELECT uuid,name,url,favicon,codec,bitrate,country,tags FROM %s ORDER BY %s LIMIT 1 OFFSET %d",
+			 "SELECT uuid,name,url,favicon,codec,bitrate,country,tags,country_name,latitude,longitude,region FROM %s ORDER BY %s, rowid DESC LIMIT 1 OFFSET %d",
 			 table, order, index);
 
 	sqlite3_stmt *stmt = NULL;
@@ -1023,17 +1104,20 @@ bool radio_fav_get(int index, radio_station_t *out) {
 	return ok;
 }
 
-bool radio_fav_contains(const char *uuid) {
-	if (!uuid || !*uuid) {
-		return false;
+static void bind_station_key(sqlite3_stmt *stmt, const radio_station_t *station) {
+	sqlite3_bind_text(stmt, 1, station->uuid, -1, SQLITE_TRANSIENT);
+	if (strncmp(station->uuid, "txt:", 4) == 0) {
+		sqlite3_bind_text(stmt, 2, station->url, -1, SQLITE_TRANSIENT);
 	}
+}
 
+bool radio_fav_contains(const radio_station_t *station) {
 	pthread_mutex_lock(&store_lock);
 	bool found = false;
 	sqlite3_stmt *stmt = NULL;
-	if (store && sqlite3_prepare_v2(store, "SELECT 1 FROM FAVOURITES WHERE uuid=?", -1, &stmt, NULL) ==
-					 SQLITE_OK) {
-		sqlite3_bind_text(stmt, 1, uuid, -1, SQLITE_TRANSIENT);
+	if (store && sqlite3_prepare_v2(store,
+			"SELECT 1 FROM FAVOURITES WHERE uuid=? OR (uuid GLOB 'txt:*' AND url=?)", -1, &stmt, NULL) == SQLITE_OK) {
+		bind_station_key(stmt, station);
 		found = sqlite3_step(stmt) == SQLITE_ROW;
 		sqlite3_finalize(stmt);
 	}
@@ -1041,26 +1125,27 @@ bool radio_fav_contains(const char *uuid) {
 	return found;
 }
 
-void radio_fav_add(const radio_station_t *station) {
+bool radio_fav_add(const radio_station_t *station) {
 	pthread_mutex_lock(&store_lock);
-	store_put("FAVOURITES", "added", station);
+	bool ok = store_put("FAVOURITES", "added", station);
+	if (ok) store_changed();
 	pthread_mutex_unlock(&store_lock);
+	return ok;
 }
 
-void radio_fav_remove(const char *uuid) {
-	if (!uuid || !*uuid) {
-		return;
-	}
-
+bool radio_fav_remove(const radio_station_t *station) {
 	pthread_mutex_lock(&store_lock);
+	bool ok = false;
 	sqlite3_stmt *stmt = NULL;
-	if (store && sqlite3_prepare_v2(store, "DELETE FROM FAVOURITES WHERE uuid=?", -1, &stmt, NULL) ==
-					 SQLITE_OK) {
-		sqlite3_bind_text(stmt, 1, uuid, -1, SQLITE_TRANSIENT);
-		sqlite3_step(stmt);
+	if (store && sqlite3_prepare_v2(store,
+			"DELETE FROM FAVOURITES WHERE uuid=? OR (uuid GLOB 'txt:*' AND url=?)", -1, &stmt, NULL) == SQLITE_OK) {
+		bind_station_key(stmt, station);
+		ok = sqlite3_step(stmt) == SQLITE_DONE;
 		sqlite3_finalize(stmt);
 	}
+	if (ok) store_changed();
 	pthread_mutex_unlock(&store_lock);
+	return ok;
 }
 
 int radio_recent_count(void) {
@@ -1163,7 +1248,7 @@ static custom_line_t custom_parse_line(char *line, radio_station_t *out, char *h
 	// A uuid of its own so the favourites and the recent list can tell one of
 	// these from a station off the directory, and from each other. The line's
 	// address is what makes it that station.
-	snprintf(out->uuid, sizeof(out->uuid), "txt:%.30s", url);
+	station_uuid_for_url(out, "txt");
 	return CUSTOM_LINE_STATION;
 }
 
@@ -1172,13 +1257,17 @@ void radio_custom_reload(void) {
 	custom_count = 0;
 	custom_present = false;
 
-	if (!store_root[0]) {
+	char root[sizeof(store_root)];
+	pthread_mutex_lock(&store_lock);
+	snprintf(root, sizeof(root), "%s", store_root);
+	pthread_mutex_unlock(&store_lock);
+	if (!root[0]) {
 		pthread_mutex_unlock(&custom_lock);
 		return;
 	}
 
 	char path[320];
-	snprintf(path, sizeof(path), "%s/radio.txt", store_root);
+	snprintf(path, sizeof(path), "%s/radio.txt", root);
 	FILE *f = fopen(path, "r");
 	if (!f) {
 		pthread_mutex_unlock(&custom_lock);
@@ -1405,20 +1494,33 @@ bool radio_custom_file_present(void) {
 	return present;
 }
 
-// Records a station as just played and trims the list back to ten. Called
-// from radio_play(), so nothing else has to remember to.
+// Records a station after its first audio frames reach the output.
 static void recent_note(const radio_station_t *station) {
 	pthread_mutex_lock(&store_lock);
-	store_put("RECENT", "played", station);
+	if (!store_put("RECENT", "played", station)) {
+		pthread_mutex_unlock(&store_lock);
+		return;
+	}
+	if (strncmp(station->uuid, "txt:", 4) == 0) {
+		sqlite3_stmt *stmt = NULL;
+		if (store && sqlite3_prepare_v2(store,
+				"DELETE FROM RECENT WHERE uuid GLOB 'txt:*' AND url=? AND uuid<>?", -1, &stmt, NULL) == SQLITE_OK) {
+			sqlite3_bind_text(stmt, 1, station->url, -1, SQLITE_TRANSIENT);
+			sqlite3_bind_text(stmt, 2, station->uuid, -1, SQLITE_TRANSIENT);
+			sqlite3_step(stmt);
+			sqlite3_finalize(stmt);
+		}
+	}
 
 	// PRIMARY KEY means the same station cannot be in here twice, so the trim
 	// only ever has to drop what has fallen off the end.
 	char sql[160];
 	snprintf(sql, sizeof(sql),
 			 "DELETE FROM RECENT WHERE uuid NOT IN"
-			 " (SELECT uuid FROM RECENT ORDER BY played DESC LIMIT %d)",
+			 " (SELECT uuid FROM RECENT ORDER BY played DESC, rowid DESC LIMIT %d)",
 			 RADIO_RECENT_MAX);
 	store_exec(sql);
+	store_changed();
 
 	pthread_mutex_unlock(&store_lock);
 }
@@ -1641,6 +1743,7 @@ static pthread_t play_thread;
 static bool play_thread_valid; // a thread exists and has not been joined
 static volatile bool play_thread_running;
 static volatile unsigned play_generation;
+static bool recent_recorded; // only the transport thread uses this
 
 // The live connection, so a stop can shut its socket down and bring the reader
 // out of recv() at once instead of waiting out the receive timeout.
@@ -1993,24 +2096,24 @@ static void fetch_favicon(const char *url) {
 
 	char *body = NULL;
 	size_t len = 0;
-	if (!http_get(url, &body, &len, 2 * 1024 * 1024, 8) || len < 64) {
+	if (!http_get(url, &body, &len, 2 * 1024 * 1024, 8) || len < 8) {
 		free(body);
 		return;
 	}
 
-	// Trust the bytes, not the file name: half the favicons in the directory
-	// are called .png and are JPEGs, or the other way round. A GIF is kept
-	// under .png too, because a picture file is told apart by its extension
-	// and only .jpg and .png are looked at; what decodes it goes by the bytes.
+	// The directory often points to URLs whose extensions differ from the
+	// actual image format. Name the cached file based on its bytes.
 	const unsigned char *b = (const unsigned char *)body;
 	const char *ext = NULL;
 	size_t at = 0, size = len;
 	if (is_png(b, len)) {
 		ext = ".png";
+	} else if (image_is_webp(b, len)) {
+		ext = ".webp";
 	} else if (b[0] == 0xFF && b[1] == 0xD8) {
 		ext = ".jpg";
 	} else if (memcmp(b, "GIF8", 4) == 0) {
-		ext = ".png";
+		ext = ".gif";
 	} else if (ico_png(b, len, &at, &size)) {
 		ext = ".png";
 	} else {
@@ -2084,6 +2187,13 @@ typedef struct {
 // The write is blocking, and that is the point: it is what paces the decode
 // loop to real time. The stream is pulled in ahead of it by the filling thread,
 // which is why a pause on the network no longer stops the loop here.
+static void record_first_play(void) {
+	if (recent_recorded) return;
+	recent_recorded = true;
+	radio_station_t station;
+	if (radio_current_station(&station)) recent_note(&station);
+}
+
 static bool radio_push_pcm(radio_out_t *out, short *pcm, short *stereo, int frames, int rate, int channels,
 						   int bitrate_kbps, const char *codec_name) {
 	if (frames <= 0 || rate <= 0 || channels <= 0) {
@@ -2153,6 +2263,7 @@ static bool radio_push_pcm(radio_out_t *out, short *pcm, short *stereo, int fram
 		eq_process(stereo, frames, 2, rate);
 		audio_external_write(stereo, frames);
 	}
+	record_first_play();
 	return true;
 }
 
@@ -2210,6 +2321,7 @@ static bool radio_push_pcm32(radio_out_t *out, int32_t *pcm, int32_t *stereo, in
 	}
 	eq_process_s32(frames_out, frames, 2, rate);
 	audio_external_write(frames_out, frames);
+	record_first_play();
 	return true;
 }
 
@@ -3001,7 +3113,7 @@ static void *click_main(void *arg) {
 }
 
 static void report_click(const char *uuid) {
-	if (!uuid || !uuid[0]) {
+	if (!uuid || !uuid[0] || strchr(uuid, ':')) {
 		return;
 	}
 
@@ -3023,6 +3135,7 @@ static void report_click(const char *uuid) {
 
 static void *play_main(void *arg) {
 	unsigned mine = (unsigned)(uintptr_t)arg;
+	recent_recorded = false;
 	// NOT background: this thread feeds the DAC, and starving it is a dropout.
 
 	char url[RADIO_URL_MAX];
@@ -3180,6 +3293,8 @@ bool radio_play(const radio_station_t *station) {
 
 	pthread_mutex_lock(&now_lock);
 	now_station = *station;
+	if (strncmp(now_station.uuid, "txt:", 4) == 0) station_uuid_for_url(&now_station, "txt");
+	if (!now_station.uuid[0]) station_uuid_for_url(&now_station, "url");
 	memset(&now_state, 0, sizeof(now_state));
 	now_state.active = true;
 	now_state.connecting = true;
@@ -3187,8 +3302,6 @@ bool radio_play(const radio_station_t *station) {
 	now_state.bitrate = station->bitrate;
 	now_touch();
 	pthread_mutex_unlock(&now_lock);
-
-	recent_note(station);
 
 	if (!transport_start()) {
 		pthread_mutex_lock(&now_lock);

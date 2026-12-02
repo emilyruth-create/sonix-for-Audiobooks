@@ -405,7 +405,7 @@ static void refresh_now_playing_card(void) {
 	long qobuz_id = 0;
 	long tidal_id = 0;
 	if (radio_current_station(&station)) {
-		fav = radio_fav_contains(station.uuid);
+		fav = radio_fav_contains(&station);
 	} else if (podcast) {
 		// On a podcast the star reports whether the feed is followed, exactly as
 		// the player's star does.
@@ -894,11 +894,8 @@ static void star_cb(lv_event_t *e) {
 
 	radio_station_t station;
 	if (radio_current_station(&station)) {
-		if (radio_fav_contains(station.uuid)) {
-			radio_fav_remove(station.uuid);
-		} else {
-			radio_fav_add(&station);
-		}
+		bool ok = radio_fav_contains(&station) ? radio_fav_remove(&station) : radio_fav_add(&station);
+		if (!ok) gui_notify_popup("radio_favourites_failed");
 		refresh_now_playing_card();
 		player_refresh_now_playing();
 		return;

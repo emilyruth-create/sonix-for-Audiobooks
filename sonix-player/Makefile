@@ -63,7 +63,7 @@ CFLAGS = -O3 -g -Wall -MMD -MP -D_FILE_OFFSET_BITS=64 -I. -I$(LVGL_DIR) -DLV_CON
 # opusfile.h includes <opus_multistream.h> unprefixed, so the opus/ directory
 # has to be among the -I in both cases.
 HOST_CFLAGS = $(CFLAGS) -DHOST_BUILD=1 $(shell sdl2-config --cflags) $(shell pkg-config --cflags freetype2) \
-			  $(shell pkg-config --cflags opusfile wavpack)
+			  $(shell pkg-config --cflags opusfile wavpack libwebp)
 # -include glibc_compat.h must enter EVERY translation unit of the target
 # build: it carries the .symver lines that keep five maths functions on the
 # names the device's glibc 2.22 knows, and a .symver applies only to its own
@@ -97,6 +97,7 @@ HOST_CFLAGS = $(CFLAGS) -DHOST_BUILD=1 $(shell sdl2-config --cflags) $(shell pkg
 TARGET_CFLAGS = $(CFLAGS) -march=mips32r2 -mno-madd4 -mplt -ffunction-sections -fdata-sections \
 				-I$(LVGL_DIR)/src -I$(FREETYPE_PREFIX)/include/freetype2 \
 				-I$(AUDIO_PREFIX)/include -I$(AUDIO_PREFIX)/include/opus \
+				-I$(WEBP_SRC)/src \
 				-include src/system/core/glibc_compat.h
 
 # How hard each target object is optimised, on top of TARGET_CFLAGS (the last
@@ -151,10 +152,10 @@ TARGET_CXXFLAGS = $(TARGET_CFLAGS) $(GB_CFLAGS)
 # distributions do not ship, and the link fails with "cannot find -lstdc++".
 GB_LDFLAGS = -static-libstdc++ -static-libgcc
 HOST_LDFLAGS = $(shell sdl2-config --libs) -lpthread -lm -ldl -lasound $(shell pkg-config --libs freetype2) \
-			   $(shell pkg-config --libs opusfile wavpack)
+			   $(shell pkg-config --libs opusfile wavpack libwebp)
 #
 # --gc-sections: the other half of -ffunction-sections (see TARGET_CFLAGS).
-TARGET_LDFLAGS = $(FREETYPE_PREFIX)/lib/libfreetype.a $(AUDIO_LIBS) -lpthread -lm -ldl -lasound \
+TARGET_LDFLAGS = $(FREETYPE_PREFIX)/lib/libfreetype.a $(AUDIO_LIBS) $(WEBP_DECODER) -lpthread -lm -ldl -lasound \
 				 $(GB_LDFLAGS) -Wl,--gc-sections
 
 # FreeType for the target, built static: the rootfs has no libfreetype.so. The
@@ -205,6 +206,14 @@ WAVPACK_URL = https://www.wavpack.com/$(WAVPACK_TARBALL)
 WAVPACK_URL_MIRROR = https://github.com/dbry/WavPack/releases/download/$(WAVPACK_VER)/$(WAVPACK_TARBALL)
 WAVPACK_SRC = $(CURDIR)/wavpack-$(WAVPACK_VER)
 WAVPACK_LIB = $(AUDIO_PREFIX)/lib/libwavpack.a
+
+# Statically link the decoder only. Radio Browser artwork can be served as WebP.
+WEBP_VER = 1.6.0
+WEBP_TARBALL = libwebp-$(WEBP_VER).tar.gz
+WEBP_URL = https://storage.googleapis.com/downloads.webmproject.org/releases/webp/$(WEBP_TARBALL)
+WEBP_SHA256 = e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
+WEBP_SRC = $(CURDIR)/libwebp-$(WEBP_VER)
+WEBP_DECODER = $(WEBP_SRC)/src/.libs/libwebpdecoder.a
 
 # The order matters: with static libraries the linker resolves left to right,
 # and opusfile calls opus which calls ogg.
@@ -402,12 +411,16 @@ clean:
 # The bundled libraries and their extracted sources. The downloaded tarballs stay.
 .PHONY: libs-clean
 libs-clean:
-	rm -rf $(FREETYPE_PREFIX) $(AUDIO_PREFIX) $(FREETYPE_SRC) $(OGG_SRC) $(OPUS_SRC) $(OPUSFILE_SRC) $(WAVPACK_SRC)
+	rm -rf $(FREETYPE_PREFIX) $(AUDIO_PREFIX) $(FREETYPE_SRC) $(OGG_SRC) $(OPUS_SRC) $(OPUSFILE_SRC) $(WAVPACK_SRC) $(WEBP_SRC)
 
 # Make sure the cross compiler is built before trying to make any of the target
 # objects with it.
 $(TARGET_OBJS): $(CROSS_CC) $(FREETYPE_PREFIX)/lib/libfreetype.a $(AUDIO_LIBS)
 $(TARGET_BIN): $(FREETYPE_PREFIX)/lib/libfreetype.a $(AUDIO_LIBS)
+$(TARGET_BIN) build_target/gui/nowplaying/cover.o: $(WEBP_DECODER)
+
+$(WEBP_SRC)/src/webp/decode.h: | $(WEBP_DECODER)
+	@test -f "$@"
 
 $(CROSS_CC):
 	@echo "Building Rockbox toolchain..."
@@ -510,6 +523,23 @@ $(WAVPACK_LIB): $(CROSS_CC)
 		$(CROSS_TOOLS)
 	$(CROSS_PATH) $(MAKE) -C $(WAVPACK_SRC)
 	$(CROSS_PATH) $(MAKE) -C $(WAVPACK_SRC) install
+
+$(WEBP_DECODER): $(CROSS_CC)
+	@echo "Building the static WebP decoder $(WEBP_VER) for the target..."
+	@if [ ! -f $(WEBP_TARBALL) ]; then \
+		wget -O $(WEBP_TARBALL).tmp $(WEBP_URL) && mv $(WEBP_TARBALL).tmp $(WEBP_TARBALL); \
+	fi
+	echo "$(WEBP_SHA256)  $(WEBP_TARBALL)" | sha256sum -c -
+	rm -rf $(WEBP_SRC) && tar xf $(WEBP_TARBALL)
+	cd $(WEBP_SRC) && $(CROSS_PATH) ./configure $(CROSS_COMMON) \
+		--enable-libwebpdecoder --disable-libwebpdemux --disable-libwebpmux \
+		--disable-sdl --disable-gl --disable-threading \
+		--disable-jpeg --disable-png --disable-tiff --disable-gif \
+		$(CROSS_TOOLS)
+	$(CROSS_PATH) $(MAKE) -C $(WEBP_SRC)/src/dec libwebpdecode.la
+	$(CROSS_PATH) $(MAKE) -C $(WEBP_SRC)/src/dsp libwebpdspdecode.la
+	$(CROSS_PATH) $(MAKE) -C $(WEBP_SRC)/src/utils libwebputilsdecode.la
+	$(CROSS_PATH) $(MAKE) -C $(WEBP_SRC)/src libwebpdecoder.la
 
 # Header dependencies recorded by -MMD (see CFLAGS). The dashes keep make quiet
 # on the first build, when no .d files exist yet. The C++ objects end in .opp

@@ -302,6 +302,8 @@ extern const lv_image_dsc_t icon_simpledark_metronome;
 extern const lv_image_dsc_t icon_simpledark_tidal;
 extern const lv_image_dsc_t icon_simpledark_qobuz;
 extern const lv_image_dsc_t icon_simpledark_radio;
+extern const lv_image_dsc_t icon_radio_card_language;
+extern const lv_image_dsc_t icon_radio_card_country;
 extern const lv_image_dsc_t icon_simpledark_podcasts;
 
 extern const lv_image_dsc_t icon_menu_ipod;

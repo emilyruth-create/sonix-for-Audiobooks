@@ -9,6 +9,7 @@
 // tile each for Tidal, Qobuz, internet radio and podcasts.
 extern lv_obj_t *streaming_screen;
 
+void streaming_refresh_apps(void);
 void streaming_init(gui_config_t *cfg);
 
 #endif /* STREAMING_H */

@@ -44,7 +44,11 @@ typedef struct {
 	char name[RADIO_NAME_MAX];
 	char url[RADIO_URL_MAX]; // url_resolved when the directory had one
 	char favicon[256];
-	char country[64];
+	char country[64]; // ISO 3166-1 alpha-2 directory code
+	char country_name[96];
+	char region[80];
+	double latitude, longitude;
+	bool has_coordinates;
 	char tags[128];
 	char codec[16];
 	int bitrate; // kbps, 0 when unknown
@@ -76,6 +80,9 @@ typedef enum {
 
 // Starts the worker. Cheap; no network happens until something is asked for.
 void radio_init(void);
+
+// Display the familiar name for a directory country code.
+void radio_country_label(const char *name, const char *code, char *out, size_t size);
 
 // Asks for one of the three "browse by" lists, replacing whatever was in
 // flight: the old answer is no longer wanted.
@@ -118,21 +125,21 @@ int radio_last_raw_count(void);
 // The store: favourites and recents, in <card>/.local/radio.db
 // ---------------------------------------------------------------------------
 
-// Opens (and creates) the database. Called once at startup with the card's
-// root; a NULL or unusable path leaves the store closed, and every call below
-// then does nothing rather than failing, so a player with no card still works.
+// Opens the database for the current card. A NULL or read-only root uses the
+// settings directory, with a session-only store if that is also unavailable.
 bool radio_store_open(const char *sd_root);
 void radio_store_close(void);
 
 // Closes and reopens the store when radio.db was deleted or replaced under the
 // open handle.
 void radio_store_reopen_if_replaced(void);
+unsigned radio_store_serial(void);
 
 int radio_fav_count(void);
 bool radio_fav_get(int index, radio_station_t *out);
-bool radio_fav_contains(const char *uuid);
-void radio_fav_add(const radio_station_t *station);
-void radio_fav_remove(const char *uuid);
+bool radio_fav_contains(const radio_station_t *station);
+bool radio_fav_add(const radio_station_t *station);
+bool radio_fav_remove(const radio_station_t *station);
 
 // Why a station cannot be played here, or NULL when it can. The text is meant
 // to be shown to the user as it is.

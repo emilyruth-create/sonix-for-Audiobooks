@@ -11,6 +11,7 @@
 #include "src/gui/shell/azindex.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/gridpage.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/confirm.h"
 #include "src/gui/shell/pagetimer.h"
@@ -96,13 +97,8 @@ static gui_config_t *g_cfg;
 
 // --- the hub ---
 static lv_obj_t *hub_container;
-static lv_obj_t *hub_wifi_warning;
-static lv_obj_t *hub_wifi_row;
-static lv_obj_t *hub_browse_rows[3];
-static lv_obj_t *hub_favourites_btn;
-static lv_obj_t *hub_recent_btn;
+static lv_obj_t *hub_grid;
 static lv_obj_t *hub_search_btn;
-static lv_obj_t *hub_custom_btn;
 
 // --- the search page ---
 static lv_obj_t *search_field;
@@ -135,6 +131,7 @@ static char terms_title[96];		 // the category list's title, to return to it
 static bool list_back_has_step(void);
 static bool list_back_guard(void);
 static unsigned last_job_serial;
+static unsigned last_store_serial;
 
 static radio_term_t terms[300];
 static int term_count;
@@ -692,17 +689,19 @@ static void row_clicked_cb(lv_event_t *e) {
 // closed, and by then the list may have been rebuilt underneath it.
 // ---------------------------------------------------------------------------
 
-static char menu_uuid[40];
-static char menu_name[RADIO_NAME_MAX];
+static radio_station_t menu_station;
 
 static void remove_confirmed(void *user) {
 	(void)user;
-	if (!menu_uuid[0]) {
+	if (!menu_station.uuid[0]) {
 		return;
 	}
 
-	radio_fav_remove(menu_uuid);
-	menu_uuid[0] = '\0';
+	if (!radio_fav_remove(&menu_station)) {
+		gui_notify_popup("radio_favourites_failed");
+		return;
+	}
+	menu_station.uuid[0] = '\0';
 
 	if (list_mode == LIST_FAVOURITES) {
 		list_reload_stored();
@@ -716,10 +715,10 @@ static void remove_confirmed(void *user) {
 
 static void menu_remove_action(void *user) {
 	(void)user;
-	if (!menu_uuid[0]) {
+	if (!menu_station.uuid[0]) {
 		return;
 	}
-	confirm_show("remove_from_favourites", menu_name, "remove", remove_confirmed, NULL);
+	confirm_show("remove_from_favourites", menu_station.name, "remove", remove_confirmed, NULL);
 }
 
 static void menu_btn_cb(lv_event_t *e) {
@@ -737,8 +736,7 @@ static void menu_btn_cb(lv_event_t *e) {
 		return;
 	}
 
-	snprintf(menu_uuid, sizeof(menu_uuid), "%s", stations[index].uuid);
-	snprintf(menu_name, sizeof(menu_name), "%s", stations[index].name);
+	menu_station = stations[index];
 
 	static const popover_item_t items[] = {
 		{"remove_from_favourites", menu_remove_action, NULL},
@@ -748,6 +746,7 @@ static void menu_btn_cb(lv_event_t *e) {
 
 // The two lists that come out of the database rather than off the network.
 static void list_reload_stored(void) {
+	last_store_serial = radio_store_serial();
 	term_count = 0;
 	station_count = 0;
 
@@ -839,6 +838,11 @@ static void list_poll_cb(lv_timer_t *timer) {
 	}
 
 	if (LIST_IS_STORED(list_mode)) {
+		if (list_mode != LIST_CUSTOM && radio_store_serial() != last_store_serial) {
+			list_reload_stored();
+			list_rebuild_keep(true);
+			set_message(station_count ? NULL : stored_empty_message());
+		}
 		return;
 	}
 
@@ -1180,18 +1184,15 @@ static void open_browse(radio_browse_t kind, const char *title) {
 	switch_screen(radiolist_screen);
 }
 
-static void language_cb(lv_event_t *e) {
-	(void)e;
+static void open_language(void) {
 	open_browse(RADIO_BROWSE_LANGUAGES, "language");
 }
 
-static void country_cb(lv_event_t *e) {
-	(void)e;
+static void open_country(void) {
 	open_browse(RADIO_BROWSE_COUNTRIES, "radio_country");
 }
 
-static void genre_cb(lv_event_t *e) {
-	(void)e;
+static void open_genre(void) {
 	open_browse(RADIO_BROWSE_GENRES, "genre");
 }
 
@@ -1209,13 +1210,13 @@ static void open_stored(list_mode_t mode, const char *title) {
 	switch_screen(radiolist_screen);
 }
 
-static void favourites_cb(lv_event_t *e) {
-	(void)e;
+static void open_favourites(void) {
 	open_stored(LIST_FAVOURITES, "favourites");
 }
 
 static void recent_cb(lv_event_t *e) {
 	(void)e;
+	if (switcher_back_drag_active() || player_sheet_drag_active()) return;
 	open_stored(LIST_RECENT, "radio_recently_played");
 }
 
@@ -1241,41 +1242,14 @@ static void wifi_row_cb(lv_event_t *e) {
 // Shows or hides what needs a network, from whether there is one.
 static void hub_refresh(void) {
 	bool connected = wifi_is_connected();
-
 	for (int i = 0; i < 3; i++) {
-		if (connected) {
-			show(hub_browse_rows[i]);
-		} else {
-			hide(hub_browse_rows[i]);
-		}
+		lv_obj_t *tile = hub_grid ? lv_obj_get_child(hub_grid, i) : NULL;
+		if (!tile) continue;
+		if (connected) lv_obj_remove_state(tile, LV_STATE_DISABLED);
+		else lv_obj_add_state(tile, LV_STATE_DISABLED);
 	}
-
-	// With no network the page is the notice and nothing else. The starred and
-	// recent lists do come out of the database rather than the directory, but
-	// every station in them is a stream: offering them over a page that says
-	// the Wi-Fi is off leads to three corner buttons that open lists nothing in
-	// which can be played.
-	if (connected) {
-		show(hub_favourites_btn);
-		show(hub_recent_btn);
-		show(hub_search_btn);
-		show(hub_custom_btn);
-		hide(hub_wifi_warning);
-		hide(hub_wifi_row);
-	} else {
-		hide(hub_favourites_btn);
-		hide(hub_recent_btn);
-		hide(hub_search_btn);
-		// The file is on the card and reads without a network, but every line
-		// in it is a stream: a list nothing in which can be played is the same
-		// empty promise the other three would be.
-		hide(hub_custom_btn);
-		show(hub_wifi_warning);
-		show(hub_wifi_row);
-	}
-
-	// The heading gets the width the buttons are not using.
-	settingsrow_title_corner_slots(settingsrow_page_title(radiopage_screen), g_cfg, connected ? 4 : 0);
+	lv_obj_set_hidden(hub_search_btn, !connected);
+	lv_obj_set_hidden(hub_container, connected);
 }
 
 static void hub_poll_cb(lv_timer_t *timer) {
@@ -1381,29 +1355,31 @@ void radiopage_init(gui_config_t *cfg) {
 	// the gesture, so as on the Qobuz pages it is attached to both.
 	player_sheet_attach_drag(hub_container, true);
 
-	// Top right, in the corner every page of this player keeps its shortcuts:
-	// the starred stations, the ones played most recently to their left, and
-	// the search to the left of those. Same buttons, same order and the same
-	// spacing as the Music page.
-	hub_favourites_btn = corner_button(cfg, 0, &icon_star_corner);
-	lv_obj_add_event_cb(hub_favourites_btn, favourites_cb, LV_EVENT_CLICKED, NULL);
-
-	hub_recent_btn = corner_button(cfg, 1, &icon_radio_recent);
+	lv_obj_t *hub_recent_btn = corner_button(cfg, 0, &icon_radio_recent);
 	lv_obj_add_event_cb(hub_recent_btn, recent_cb, LV_EVENT_CLICKED, NULL);
-
-	hub_custom_btn = corner_button(cfg, 2, &icon_radio_custom);
+	lv_obj_t *hub_custom_btn = corner_button(cfg, 1, &icon_radio_custom);
 	lv_obj_add_event_cb(hub_custom_btn, custom_cb, LV_EVENT_CLICKED, NULL);
-
-	hub_search_btn = corner_button(cfg, 3, &icon_search);
+	hub_search_btn = corner_button(cfg, 2, &icon_search);
 	lv_obj_add_event_cb(hub_search_btn, search_cb, LV_EVENT_CLICKED, NULL);
 
-	hub_browse_rows[0] = settingsrow_add(hub_container, "language", NULL, language_cb, NULL);
-	hub_browse_rows[1] = settingsrow_add(hub_container, "radio_country", NULL, country_cb, NULL);
-	hub_browse_rows[2] = settingsrow_add(hub_container, "genre", NULL, genre_cb, NULL);
+	const grid_entry_t entries[] = {
+		{"language", &icon_radio_card_language, NULL, open_language},
+		{"radio_country", &icon_radio_card_country, NULL, open_country},
+		{"genre", &icon_simpledark_genres, NULL, open_genre},
+		{"favourites", &icon_simpledark_favourites, NULL, open_favourites},
+	};
+	hub_grid = gridpage_build(radiopage_screen, cfg, entries, sizeof(entries) / sizeof(entries[0]), 2, 3, true);
+	for (int i = 0; hub_grid && i < 3; i++) {
+		lv_obj_set_style_opa(lv_obj_get_child(hub_grid, i), LV_OPA_40, LV_STATE_DISABLED);
+	}
 
 	// The same notice as the Wi-Fi transfer page: a centred message, and below
 	// it the "Wi-Fi settings" row that leads to where it can be fixed.
-	hub_wifi_warning = lv_label_create(hub_container);
+	lv_obj_set_height(hub_container, 122);
+	lv_obj_align(hub_container, LV_ALIGN_BOTTOM_MID, 0, -cfg->padding);
+	lv_obj_move_foreground(hub_container);
+	lv_obj_set_scrollable(hub_container, false);
+	lv_obj_t *hub_wifi_warning = lv_label_create(hub_container);
 	lv_label_set_text(hub_wifi_warning, tr("enable_wi_fi_first"));
 	lv_label_set_long_mode(hub_wifi_warning, LV_LABEL_LONG_WRAP);
 	lv_obj_set_width(hub_wifi_warning, lv_pct(100));
@@ -1411,12 +1387,10 @@ void radiopage_init(gui_config_t *cfg) {
 	lv_obj_set_style_text_font(hub_wifi_warning, &font_ui_22, 0);
 	lv_obj_set_style_text_align(hub_wifi_warning, LV_TEXT_ALIGN_CENTER, 0);
 	lv_obj_set_style_pad_hor(hub_wifi_warning, 4, 0);
-	lv_obj_set_style_margin_top(hub_wifi_warning, 14, 0);
-	hide(hub_wifi_warning);
+	lv_obj_set_style_margin_top(hub_wifi_warning, 4, 0);
 
-	hub_wifi_row = settingsrow_add(hub_container, "wi_fi_settings", NULL, wifi_row_cb, NULL);
-	lv_obj_set_style_margin_top(hub_wifi_row, 16, 0);
-	hide(hub_wifi_row);
+	lv_obj_t *hub_wifi_row = settingsrow_add(hub_container, "wi_fi_settings", NULL, wifi_row_cb, NULL);
+	lv_obj_set_style_margin_top(hub_wifi_row, 4, 0);
 
 	build_list_page(cfg);
 	build_search_page(cfg);

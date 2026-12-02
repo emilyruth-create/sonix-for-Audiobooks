@@ -30,6 +30,7 @@
 #include "src/system/playback/sleeptimer.h"
 #include "src/system/gearboy/gearboy.h"
 #include "src/system/streaming/radio.h"
+#include "src/gui/streaming/radio_globe.h"
 #include "src/system/audio/audio.h"
 #include "src/system/audio/readahead.h"
 #include "src/system/playback/audiobook.h"
@@ -69,6 +70,13 @@ static lv_obj_t *song_artist_label;
 static lv_obj_t *format_label; // e.g. "16/44.1 FLAC", placed by the current layout
 static lv_obj_t *fav_btn_obj;  // the button it sits on, hidden on a book
 static lv_obj_t *controls_row; // transport row: where the ellipsis lives, and the star in Studio
+static lv_obj_t *radio_favicon_box, *radio_favicon;
+static cover_image_t radio_favicon_pixels;
+static char radio_favicon_path[256];
+static bool radio_favicon_pending;
+
+#define RADIO_FAVICON_SIZE 52
+
 static lv_obj_t *fav_btn_icon; // the star above it
 
 static void update_fav_button(void);
@@ -206,6 +214,7 @@ static lv_obj_t *more_btn_icon; // ellipsis on a track, chapters on a book
 static lv_obj_t *repeat_btn_obj;
 static lv_obj_t *speed_btn_obj;	 // stands in the repeat button's place on a book
 static lv_obj_t *speed_btn_icon;
+static lv_obj_t *song_info_row;
 static lv_obj_t *below_slider_obj; // the two clocks under the bar
 // How far the four source marks keep from the corner of the artwork they
 // share. One number, because they replace each other in that corner and a
@@ -409,11 +418,7 @@ static void apply_connecting(void) {
 // idempotent: called from every now-playing refresh, and does nothing at all
 // unless the mode actually changed.
 static void apply_live_mode(bool live) {
-	// Previous and next go away on a stream, playing or stopped: they would
-	// start a local track in place of the station. On a station started from a
-	// list -- radio.txt, a country, a search, the starred -- they stay and move
-	// along that list, and the bearing under the bar says where in it the
-	// station is (see update_queue_position()).
+	// Keep previous and next when the station belongs to a list.
 	bool custom_nav = live && radio_can_step();
 	bool transport_hidden = live && !custom_nav;
 
@@ -444,14 +449,11 @@ static void apply_live_mode(bool live) {
 			lv_obj_set_hidden(hidden_when_live[i], false);
 		}
 	}
-	// The row under the bar stays for a station from a list, for its place in
-	// the list and nothing else.
 	if (below_slider_obj) {
-		if (live && !custom_nav) {
-			lv_obj_set_hidden(below_slider_obj, true);
-		} else {
-			lv_obj_set_hidden(below_slider_obj, false);
-		}
+		// Keep the space that the list position occupied so the transport
+		// stays at the same height, even though the count is now blank.
+		lv_obj_set_height(below_slider_obj, custom_nav ? lv_font_get_line_height(&font_ui_18) : LV_SIZE_CONTENT);
+		lv_obj_set_hidden(below_slider_obj, live && !custom_nav);
 	}
 
 	// The shape of the track goes with the bar, and comes back only if the
@@ -498,12 +500,9 @@ static void apply_live_mode(bool live) {
 		lv_obj_set_hidden(qobuz_badge, true);
 	}
 
-	// A note means "track", a book means a book, and a station with no artwork
-	// gets the radio. Coming back off a stream has to restore whichever of the
-	// first two is right, not assume the note.
-	if (cover_placeholder_icon) {
-		lv_image_set_src(cover_placeholder_icon, live ? &icon_radio_player
-									: (audiobook_mode ? &icon_book_headphones : &icon_music_note));
+	if (!live) {
+		radio_globe_hide();
+		if (song_info_row) lv_obj_set_style_translate_y(song_info_row, 0, 0);
 	}
 }
 
@@ -577,13 +576,7 @@ static void apply_audiobook_mode(bool book, bool podcast) {
 			lv_obj_set_hidden(fav_btn_obj, false);
 		}
 	}
-	if (repeat_btn_obj) {
-		if (book || podcast) {
-			lv_obj_set_hidden(repeat_btn_obj, true);
-		} else {
-			lv_obj_set_hidden(repeat_btn_obj, false);
-		}
-	}
+	if (repeat_btn_obj) lv_obj_set_hidden(repeat_btn_obj, live_mode || book || podcast);
 
 	if (speed_btn_obj) {
 		if (book || podcast) {
@@ -785,16 +778,7 @@ static void apply_playback_status(audio_status_t status) {
 bool player_queue_position(int *position, int *count) {
 	*position = 0;
 	*count = 0;
-	if (live_mode) {
-		int index;
-		int total;
-		if (live_custom_nav && radio_list_position(&index, &total)) {
-			*position = index + 1;
-			*count = total;
-			return true;
-		}
-		return false;
-	}
+	if (live_mode) return false;
 	int total = playlist_count();
 	int index = playlist_current_index();
 	if (total <= 1 || index < 0 || audiobook_mode || dlna_owns_playback()) {
@@ -811,13 +795,7 @@ static void update_queue_position(void) {
 	}
 
 	if (live_mode) {
-		int index;
-		int count;
-		if (live_custom_nav && radio_list_position(&index, &count)) {
-			lv_label_set_text_fmt(queue_position_label, "%d/%d", index + 1, count);
-		} else {
-			lv_label_set_text(queue_position_label, "");
-		}
+		lv_label_set_text(queue_position_label, "");
 		return;
 	}
 
@@ -956,7 +934,7 @@ static void cover_show(void) {
 	if (!cover_placeholder_icon) {
 		return;
 	}
-	if (!full && !preview && !studio && !cover_request_outstanding) {
+	if (!live_mode && !full && !preview && !studio && !cover_request_outstanding) {
 		lv_obj_set_hidden(cover_placeholder_icon, false);
 	} else {
 		lv_obj_set_hidden(cover_placeholder_icon, true);
@@ -2719,7 +2697,7 @@ static int studio_cover_geometry(int *top_out) {
 // `parent` of NULL leaves them where they are and only re-places them, which
 // is what studio_place() wants on a relayout.
 static void studio_badges_move(lv_obj_t *parent, int y) {
-	lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, podcast_badge};
+	lv_obj_t *const marks[] = {qobuz_badge, tidal_badge, podcast_badge};
 	for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
 		if (!marks[i]) {
 			continue;
@@ -2852,6 +2830,22 @@ static void song_info_layout_cb(lv_event_t *e) {
 	align_title_with_star();
 }
 
+static void position_radio_station_row(void) {
+	if (!live_mode || !song_info_row || !play_btn || lv_obj_is_hidden(player_screen)) return;
+	lv_obj_update_layout(player_screen);
+
+	int32_t caption_bottom;
+	if (!radio_globe_caption_bottom(&caption_bottom)) return;
+	lv_area_t row, play;
+	lv_obj_get_coords(song_info_row, &row);
+	lv_obj_get_coords(play_btn, &play);
+	int32_t current = lv_obj_get_style_translate_y(song_info_row, 0);
+	int32_t space = play.y1 - caption_bottom - 1 - lv_area_get_height(&row);
+	int32_t desired = caption_bottom + 1 + LV_MAX(0, space / 2);
+	int32_t shift = desired - (row.y1 - current);
+	if (shift != current) lv_obj_set_style_translate_y(song_info_row, shift, 0);
+}
+
 // Puts the ellipsis and the star back where every other arrangement keeps them,
 // and takes the panel down. Called before each arrangement is laid out, so the
 // two that know nothing about Studio find the page as they left it.
@@ -2891,7 +2885,7 @@ static void studio_take_back(void) {
 		}
 		// The marks go back to the corner of the artwork they share with every
 		// other arrangement.
-		lv_obj_t *const marks[] = {live_badge, qobuz_badge, tidal_badge, podcast_badge};
+		lv_obj_t *const marks[] = {qobuz_badge, tidal_badge, podcast_badge};
 		for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
 			if (marks[i]) {
 				lv_obj_set_parent(marks[i], cover_panel);
@@ -3137,11 +3131,10 @@ static void apply_layout(void) {
 // waveform: the bar's parent, size and transparency are decided here and
 // nowhere else.
 static void update_layout(const device_state_t *state) {
-	// Studio only wants a picture and a name, and takes whatever is playing:
-	// a file, a cached Qobuz or Tidal track, a podcast, a book, a station.
+	// Live radio uses the globe and a single row for the station and its icon.
 	bool local = playing_local_file(state);
 	bool lyrics = lyrics_wanted && local;
-	bool studio = layout_choice == PLAYER_LAYOUT_STUDIO;
+	bool studio = !state->live && layout_choice == PLAYER_LAYOUT_STUDIO;
 	bool wave = layout_choice == PLAYER_LAYOUT_ALTERNATIVE && local;
 	bool alt = wave;
 
@@ -3761,6 +3754,7 @@ static void player_refresh_theme(void) {
 	}
 
 	lv_obj_set_style_bg_color(cover_panel, theme()->cover_bg, 0);
+	radio_globe_tick(live_mode && !lv_obj_is_hidden(player_screen) && power_screen_is_on());
 	lv_obj_set_style_image_recolor(cover_placeholder_icon, theme()->text_secondary, 0);
 	// The backdrop over a loaded cover is always the dark treatment -- same
 	// look in both themes; only the no-cover panel follows the theme.
@@ -3779,9 +3773,30 @@ static void player_refresh_theme(void) {
 
 static void update_qobuz_badge(void);
 
-// Refreshes the now-playing info (title + artist) from the current
-// device state and resets the per-track length cache. Used both when the user
-// picks a file and when playback auto-advances to a new track.
+static void update_radio_favicon(const char *path) {
+	if (strcmp(path, radio_favicon_path) == 0) return;
+	snprintf(radio_favicon_path, sizeof(radio_favicon_path), "%s", path);
+	lv_obj_set_hidden(radio_favicon_box, true);
+	lv_image_set_src(radio_favicon, NULL);
+	cover_free(&radio_favicon_pixels);
+	coverloader_release(COVERLOADER_RADIO_FAVICON);
+	radio_favicon_pending = path[0] != '\0';
+	if (radio_favicon_pending) {
+		coverloader_request(COVERLOADER_RADIO_FAVICON, path, RADIO_FAVICON_SIZE);
+	}
+}
+
+static void collect_radio_favicon(void) {
+	if (!radio_favicon_pending) return;
+	bool finished = false;
+	if (coverloader_take(COVERLOADER_RADIO_FAVICON, &radio_favicon_pixels, &finished)) {
+		lv_image_set_src(radio_favicon, &radio_favicon_pixels.dsc);
+		lv_obj_set_hidden(radio_favicon_box, false);
+	}
+	if (finished) radio_favicon_pending = false;
+}
+
+// Refresh the title, controls and artwork after the playback source changes.
 static void refresh_now_playing(void) {
 	current_total_length = 0; // unknown until the playback thread reports it
 
@@ -3823,12 +3838,15 @@ static void refresh_now_playing(void) {
 		update_fav_button();
 		update_format_label(&state);
 
-		// The artwork is the station's own icon, downloaded when it started.
-		// An empty path simply leaves the radio placeholder up.
-		refresh_cover(state.live_cover);
+		if (cover_shown_path[0]) refresh_cover("");
+		cover_show();
+		update_radio_favicon(state.live_cover);
+		radio_station_t station;
+		if (radio_current_station(&station)) radio_globe_show(&station);
 		return;
 	}
 
+	update_radio_favicon("");
 	const char *file = state.current_file;
 	const char *slash = strrchr(file, '/');
 	scrolltext_set(song_title_label, state.metadata.title[0] ? state.metadata.title : (slash ? slash + 1 : file));
@@ -3862,9 +3880,9 @@ static void refresh_live_texts(const device_state_t *state) {
 	update_fav_button();
 	update_format_label(state);
 
-	if (strcmp(cover_shown_path, state->live_cover) != 0) {
-		refresh_cover(state->live_cover);
-	}
+	update_radio_favicon(state->live_cover);
+	radio_station_t station;
+	if (radio_current_station(&station)) radio_globe_show(&station);
 }
 
 // The mirror of the Qobuz favourites has arrived, so the star may need to
@@ -4001,7 +4019,7 @@ static void update_fav_button(void) {
 	long tidal_id = 0;
 	long long feed_id = 0;
 	if (radio_current_station(&station)) {
-		starred = radio_fav_contains(station.uuid);
+		starred = radio_fav_contains(&station);
 	} else if (podcast_current_feed(&feed_id, NULL)) {
 		// On a podcast the star does not mark a liked track: it follows the
 		// podcast, so it turns up in the followed list without searching. The
@@ -4075,11 +4093,8 @@ static void fav_btn_event_cb(lv_event_t *e) {
 
 	radio_station_t station;
 	if (radio_current_station(&station)) {
-		if (radio_fav_contains(station.uuid)) {
-			radio_fav_remove(station.uuid);
-		} else {
-			radio_fav_add(&station);
-		}
+		bool ok = radio_fav_contains(&station) ? radio_fav_remove(&station) : radio_fav_add(&station);
+		if (!ok) gui_notify_popup("radio_favourites_failed");
 		update_fav_button();
 		return;
 	}
@@ -4421,6 +4436,11 @@ static void update_progress(void) {
 		}
 	}
 
+	if (state.live) {
+		collect_radio_favicon();
+		radio_globe_tick(!lv_obj_is_hidden(player_screen) && power_screen_is_on());
+	}
+
 	// Asked on every poll and not only at a track change, for the routes that
 	// are not one: a phone claiming the output over AirPlay does not change the
 	// track -- it takes the DAC away under the one that is loaded -- and the
@@ -4431,6 +4451,7 @@ static void update_progress(void) {
 	// decides whether previous and next are there for it.
 	apply_live_mode(state.live);
 	apply_connecting();
+	if (state.live) position_radio_station_row();
 
 	// The bar itself is set by set_progress_label() below, which knows
 	// whether it stands for the file or for the chapter.
@@ -5103,6 +5124,7 @@ void player_sheet_open(bool animate) {
 		sheet_under = lv_screen_active();
 	}
 	sheet_open = true;
+	radio_globe_tick(live_mode && power_screen_is_on());
 	smooth_timer_sync();
 	back_btn_player_mode(true);
 	lyrics_screen_hold_update();
@@ -5113,6 +5135,7 @@ void player_sheet_open(bool animate) {
 	// moved or hidden, so nothing shared slides around during the drag.
 	lv_obj_set_hidden(player_screen, false);
 	lv_obj_move_background(player_screen);
+	position_radio_station_row();
 
 	// Artwork runs to the top edge here, so the bar steps aside. It is hidden
 	// rather than moved, which is why nothing slides during the drag. Unless
@@ -5130,6 +5153,7 @@ static void sheet_hidden_anim_ready_cb(lv_anim_t *a) {
 	(void)a;
 	if (!sheet_open) {
 		lv_obj_set_hidden(player_screen, true);
+		radio_globe_tick(false);
 	}
 	// Whatever page the close landed on, the chevron's visibility is settled
 	// once more now that the last animation frame has run -- the fix for the
@@ -5161,6 +5185,7 @@ void player_sheet_close(bool animate) {
 		lv_obj_set_x(player_screen, sheet_width);
 		back_btn_translate(0);
 		lv_obj_set_hidden(player_screen, true);
+		radio_globe_tick(false);
 		back_btn_sync_visibility();
 		return;
 	}
@@ -5413,6 +5438,7 @@ void player_init(gui_config_t *cfg) {
 
 	// Track info: the text on the left, the star and the format on the right.
 	lv_obj_t *song_info = lv_obj_create(player_menu);
+	song_info_row = song_info;
 	lv_obj_set_size(song_info, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_opa(song_info, 0, 0);
 	lv_obj_set_style_border_width(song_info, 0, 0);
@@ -5426,6 +5452,18 @@ void player_init(gui_config_t *cfg) {
 	// hidden, the row coming back from another arrangement) the title is lined
 	// up with the star again.
 	lv_obj_add_event_cb(song_info, song_info_layout_cb, LV_EVENT_LAYOUT_CHANGED, NULL);
+
+	radio_favicon_box = lv_obj_create(song_info);
+	lv_obj_remove_style_all(radio_favicon_box);
+	lv_obj_set_size(radio_favicon_box, RADIO_FAVICON_SIZE, RADIO_FAVICON_SIZE);
+	lv_obj_set_style_radius(radio_favicon_box, 8, 0);
+	lv_obj_set_style_clip_corner(radio_favicon_box, true, 0);
+	lv_obj_set_scrollable(radio_favicon_box, false);
+	lv_obj_set_clickable(radio_favicon_box, false);
+	lv_obj_set_hidden(radio_favicon_box, true);
+	radio_favicon = lv_image_create(radio_favicon_box);
+	lv_obj_center(radio_favicon);
+	lv_obj_set_clickable(radio_favicon, false);
 
 	lv_obj_t *song_text = lv_obj_create(song_info);
 	song_text_obj = song_text;
@@ -5746,7 +5784,7 @@ void player_init(gui_config_t *cfg) {
 	// broadcast going past. Red because that is what a live indicator is, and
 	// deliberately not the accent colour -- it says something about the
 	// stream, not about the theme.
-	live_badge = lv_label_create(cover_panel);
+	live_badge = lv_label_create(player_screen);
 	lv_label_set_text(live_badge, tr("player_live"));
 	lv_obj_set_style_text_font(live_badge, &font_ui_18, 0);
 	lv_obj_set_style_text_color(live_badge, lv_color_white(), 0);
@@ -5787,6 +5825,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_style_image_recolor(cover_placeholder_icon, theme()->text_secondary, 0);
 	lv_obj_set_style_image_recolor_opa(cover_placeholder_icon, LV_OPA_COVER, 0);
 	lv_obj_center(cover_placeholder_icon);
+	radio_globe_init(player_screen, cfg->screen_width, cover_box_h);
 
 	// Where the title and the star go in the alternative layout: two pills in
 	// one bottom corner of the sleeve and a disc in the other. Built empty and

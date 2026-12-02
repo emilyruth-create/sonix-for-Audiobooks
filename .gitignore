@@ -27,6 +27,7 @@ sonix-player/wavpack-*
 sonix-player/opusfile-*
 sonix-player/libogg-*
 sonix-player/freetype-*
+sonix-player/libwebp-*
 
 sonix-player/opus-1.4.tar.gz
 sonix-player/opusfile-0.12.tar.gz

@@ -5,10 +5,12 @@
 
 #include "src/system/core/config.h"
 
-static const char *const keys[] = {"tiles_hidden", "tiles", "tiles"};
+static const char *const keys[] = {"tiles_hidden", "tiles", "tiles", "tiles"};
 
 static const char *section(const tile_order_t *order, tile_group_t group) {
-	return group == TILE_HOME ? "home" : order->section;
+	if (group == TILE_HOME) return "home";
+	if (group == TILE_STREAMING) return "streaming";
+	return order->section;
 }
 
 static void append_saved(tile_order_t *order, tile_group_t group, bool *placed) {
@@ -19,6 +21,7 @@ static void append_saved(tile_order_t *order, tile_group_t group, bool *placed) 
 		size_t len = end ? (size_t)(end - text) : strlen(text);
 		for (int i = 0; i < order->count; i++) {
 			const char *id = order->choices[i].id;
+			if (group == TILE_STREAMING && strcmp(id, order->streaming_container) == 0) continue;
 			if (!placed[i] && strlen(id) == len && strncmp(id, text, len) == 0) {
 				placed[i] = true;
 				order->items[group][order->lengths[group]++] = i;
@@ -37,9 +40,13 @@ static void load(tile_order_t *order) {
 	if (order->default_home) append_saved(order, TILE_HOME, placed);
 	append_saved(order, TILE_VISIBLE, placed);
 	append_saved(order, TILE_HIDDEN, placed);
+	if (order->streaming_container) append_saved(order, TILE_STREAMING, placed);
 	for (int i = 0; i < order->count; i++) {
 		if (!placed[i]) {
-			tile_group_t group = order->choices[i].initially_hidden ? TILE_HIDDEN : TILE_VISIBLE;
+			const tile_choice_t *choice = &order->choices[i];
+			tile_group_t group = TILE_VISIBLE;
+			if (choice->initially_hidden) group = TILE_HIDDEN;
+			if (choice->initially_streaming) group = TILE_STREAMING;
 			order->items[group][order->lengths[group]++] = i;
 		}
 	}
@@ -49,7 +56,7 @@ static void load(tile_order_t *order) {
 }
 
 static void save(tile_order_t *order, tile_group_t group) {
-	char text[128] = "";
+	char text[160] = "";
 	size_t used = 0;
 	for (int i = 0; i < order->lengths[group]; i++) {
 		const char *id = order->choices[order->items[group][i]].id;
@@ -73,6 +80,8 @@ int tile_order_at(tile_order_t *order, tile_group_t group, int position) {
 bool tile_order_move(tile_order_t *order, int tile, tile_group_t group, int position) {
 	load(order);
 	if (tile < 0 || tile >= order->count || (group == TILE_HOME && !order->default_home)) return false;
+	if (group == TILE_STREAMING && (!order->streaming_container ||
+		strcmp(order->choices[tile].id, order->streaming_container) == 0)) return false;
 	int *length = &order->lengths[group];
 	int *items = order->items[group];
 	for (tile_group_t from = TILE_HIDDEN; from < TILE_GROUP_COUNT; from++) {
@@ -83,7 +92,14 @@ bool tile_order_move(tile_order_t *order, int tile, tile_group_t group, int posi
 			if (!order->default_home && from == TILE_VISIBLE && group == TILE_HIDDEN && *count == 1) return false;
 			if (from != TILE_HOME && group == TILE_HOME && *length == HOME_TILE_LIMIT) {
 				position = LV_CLAMP(0, position, *length - 1);
-				source[i] = items[position];
+				int displaced = items[position];
+				if (from == TILE_STREAMING && strcmp(order->choices[displaced].id, order->streaming_container) == 0) {
+					memmove(source + i, source + i + 1, (size_t)(*count - i - 1) * sizeof(*source));
+					--*count;
+					order->items[TILE_VISIBLE][order->lengths[TILE_VISIBLE]++] = displaced;
+				} else {
+					source[i] = displaced;
+				}
 				items[position] = tile;
 				goto changed;
 			}
@@ -103,6 +119,7 @@ changed:
 	save(order, TILE_VISIBLE);
 	save(order, TILE_HIDDEN);
 	if (order->default_home) save(order, TILE_HOME);
+	if (order->streaming_container) save(order, TILE_STREAMING);
 	config_save();
 	order->changed();
 	return true;

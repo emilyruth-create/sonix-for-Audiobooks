@@ -6,7 +6,7 @@
 
 #include "lvgl/lvgl.h"
 
-// Shared two-list drag editor for the Music and More grids.
+// Shared drag editor for Music and launcher shortcuts.
 extern lv_obj_t *musictiles_screen;
 
 lv_obj_t *tile_editor_create(gui_config_t *cfg, tile_order_t *order, const char *title);
