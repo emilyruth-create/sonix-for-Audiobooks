@@ -59,8 +59,18 @@ jobs:
           if [ -n "$STOCK_URL" ]; then
             wget -q -O r1_original.upt "$STOCK_URL"
           else
-            gh release download stock-firmware --repo "$GITHUB_REPOSITORY" --pattern '*.upt' --dir stock
-            mv "$(ls stock/*.upt | head -1)" r1_original.upt
+            # Any release works: the one tagged stock-firmware if present, else the newest.
+            gh release download stock-firmware --repo "$GITHUB_REPOSITORY" --dir stock \
+              || gh release download --repo "$GITHUB_REPOSITORY" --dir stock
+            ls -la stock
+            # The stock file may have been attached inside a .zip
+            for z in stock/*.zip stock/*.ZIP; do [ -f "$z" ] && unzip -o -q "$z" -d stock; done
+            UPT="$(find stock -iname '*.upt' -printf '%s %p\n' | sort -nr | head -1 | cut -d' ' -f2-)"
+            if [ -z "$UPT" ]; then
+              echo "::error::No .upt file found in the release. Attach HiBy's stock R1 .upt to a release of this repository."
+              exit 1
+            fi
+            mv "$UPT" r1_original.upt
           fi
           ls -la r1_original.upt
           # A web page saved by mistake instead of the firmware is small and starts with "<"
