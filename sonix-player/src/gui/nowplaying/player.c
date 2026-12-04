@@ -33,6 +33,7 @@
 #include "src/gui/streaming/radio_globe.h"
 #include "src/system/audio/audio.h"
 #include "src/system/audio/readahead.h"
+#include "src/system/library/audiobookdb.h"
 #include "src/system/playback/audiobook.h"
 #include "src/system/playback/device_state.h"
 #include "src/system/remote/airplay.h"
@@ -789,6 +790,54 @@ bool player_queue_position(int *position, int *count) {
 	return true;
 }
 
+// The second of the file playing, as of the last poll: for the time left in
+// the whole book.
+static double queue_label_position;
+
+// What is left of the whole audiobook, across all its files: "4h 12m left ·
+// 38%". The lengths before this file are read from the database when the file
+// changes (or a measurement lands), and the second within it is added on every
+// poll, so the poll itself never touches the database.
+static bool update_book_left(void) {
+	static char cached_file[512];
+	static unsigned cached_serial = ~0u;
+	static bool cached_known;
+	static double cached_total;
+	static double cached_before;
+	static uint32_t cached_at;
+
+	char book[512];
+	char file[512];
+	if (!audiobook_current_book(book, sizeof(book), file, sizeof(file))) {
+		return false;
+	}
+	unsigned serial = audiobookdb_lengths_serial();
+	uint32_t now = lv_tick_get();
+	bool stale = strcmp(file, cached_file) != 0 || serial != cached_serial ||
+				 (!cached_known && lv_tick_diff(now, cached_at) > 3000);
+	if (stale) {
+		snprintf(cached_file, sizeof(cached_file), "%s", file);
+		cached_serial = serial;
+		cached_at = now;
+		cached_known = audiobookdb_book_progress(book, file, 0, &cached_total, &cached_before);
+	}
+	if (!cached_known || cached_total <= 0) {
+		return false;
+	}
+	double heard = cached_before + (queue_label_position > 0 ? queue_label_position : 0);
+	if (heard > cached_total) {
+		heard = cached_total;
+	}
+	int minutes = (int)((cached_total - heard) / 60.0 + 0.5);
+	int percent = (int)(heard * 100.0 / cached_total);
+	if (minutes >= 60) {
+		lv_label_set_text_fmt(queue_position_label, "%dh %02dm %s \xC2\xB7 %d%%", minutes / 60, minutes % 60, tr("home_left"), percent);
+	} else {
+		lv_label_set_text_fmt(queue_position_label, "%dm %s \xC2\xB7 %d%%", minutes, tr("home_left"), percent);
+	}
+	return true;
+}
+
 static void update_queue_position(void) {
 	if (!queue_position_label) {
 		return;
@@ -796,6 +845,10 @@ static void update_queue_position(void) {
 
 	if (live_mode) {
 		lv_label_set_text(queue_position_label, "");
+		return;
+	}
+
+	if (audiobook_mode && update_book_left()) {
 		return;
 	}
 
@@ -876,6 +929,7 @@ static void set_progress_label(double current_secs, double total_secs) {
 
 	// Written from here because this is the one place that runs on every poll
 	// and on every track change, which is exactly when the answer can move.
+	queue_label_position = current_secs;
 	update_queue_position();
 }
 

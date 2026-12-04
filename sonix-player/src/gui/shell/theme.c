@@ -22,13 +22,15 @@ lv_style_t theme_style_slider_track;   // a slider's unfilled part
 // #303030 (white at 8%% over the window), accent blue #3584e4. Secondary text
 // is white at 55%%, flattened against the card colour.
 static theme_palette_t palette_dark = {
-	.screen_bg = LV_COLOR_MAKE(36, 36, 36),
-	.surface = LV_COLOR_MAKE(48, 48, 48),
-	.surface_pressed = LV_COLOR_MAKE(64, 64, 64),
-	.panel = LV_COLOR_MAKE(30, 30, 30),
-	.cover_bg = LV_COLOR_MAKE(30, 30, 30),
-	.text_primary = LV_COLOR_MAKE(255, 255, 255),
-	.text_secondary = LV_COLOR_MAKE(160, 160, 160),
+	// The celestial night: midnight blue pages, deep indigo cards, starlight
+	// text with a lavender cast.
+	.screen_bg = LV_COLOR_MAKE(11, 16, 38),
+	.surface = LV_COLOR_MAKE(26, 33, 80),
+	.surface_pressed = LV_COLOR_MAKE(44, 52, 112),
+	.panel = LV_COLOR_MAKE(16, 21, 52),
+	.cover_bg = LV_COLOR_MAKE(22, 28, 68),
+	.text_primary = LV_COLOR_MAKE(242, 238, 255),
+	.text_secondary = LV_COLOR_MAKE(180, 178, 217),
 	.accent = LV_COLOR_MAKE(53, 132, 228),
 	.dark = true,
 };
@@ -69,12 +71,12 @@ static theme_palette_t *active = &palette_dark;
 // The accent presets, Adwaita's named accents, ordered as requested: blue
 // (the default), then warm to cool -- orange, yellow, green, purple, pink.
 static const lv_color_t ACCENT_COLORS[THEME_ACCENT_COUNT] = {
-	LV_COLOR_MAKE(53, 132, 228), // blue (#3584e4, the default)
+	LV_COLOR_MAKE(168, 139, 255), // celestial lavender (#a88bff, the default)
 	LV_COLOR_MAKE(255, 120, 0),  // orange (#ff7800)
 	LV_COLOR_MAKE(229, 165, 10), // yellow (#e5a50a)
 	LV_COLOR_MAKE(46, 194, 126), // green (#2ec27e)
 	LV_COLOR_MAKE(145, 65, 172), // purple (#9141ac)
-	LV_COLOR_MAKE(213, 97, 153), // pink (#d56199)
+	LV_COLOR_MAKE(255, 138, 216), // celestial pink (#ff8ad8)
 };
 static int accent_index;
 

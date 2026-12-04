@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112"><defs>
+<linearGradient id="dusk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8FD3FF"/><stop offset="0.55" stop-color="#A88BFF"/><stop offset="1" stop-color="#FF8AD8"/></linearGradient>
+<linearGradient id="dawn" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE9A8"/><stop offset="0.5" stop-color="#FFB98A"/><stop offset="1" stop-color="#FF86C8"/></linearGradient>
+<linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7FE7FF"/><stop offset="1" stop-color="#5B7CFF"/></linearGradient>
+<linearGradient id="night" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3A3F9E"/><stop offset="1" stop-color="#1E2363"/></linearGradient>
+<radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#FFE9A8" stop-opacity="0.9"/><stop offset="1" stop-color="#FFE9A8" stop-opacity="0"/></radialGradient>
+</defs><circle cx="56" cy="58" r="40" fill="url(#glow)" opacity="0.5"/><path d="M66 16a40 40 0 1 0 30 62A32 32 0 0 1 66 16Z" fill="url(#dusk)"/><path d="M44 44 L68 58 L44 72Z" fill="#FFF4E0" stroke="#FFF4E0" stroke-width="6" stroke-linejoin="round"/><path d="M86,16 Q88.8,23.2 96,26 Q88.8,28.8 86,36 Q83.2,28.8 76,26 Q83.2,23.2 86,16Z" fill="url(#dawn)"/><path d="M98,45 Q99.4,48.6 103,50 Q99.4,51.4 98,55 Q96.6,51.4 93,50 Q96.6,48.6 98,45Z" fill="#BFE8FF"/></svg>

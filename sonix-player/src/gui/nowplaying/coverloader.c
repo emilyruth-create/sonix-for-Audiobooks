@@ -379,8 +379,9 @@ static void *worker(void *arg) {
 		} else if (index >= COVERLOADER_COVERFLOW_BASE && index < COVERLOADER_COVERFLOW_BASE + COVERLOADER_COVERFLOW_COUNT) {
 			cover_album_thumb(path, &image);
 			found = image.pixels != NULL;
-		} else if (index >= COVERLOADER_AUDIOBOOKS_BASE &&
-				   index < COVERLOADER_AUDIOBOOKS_BASE + COVERLOADER_AUDIOBOOKS_COUNT) {
+		} else if ((index >= COVERLOADER_AUDIOBOOKS_BASE &&
+					index < COVERLOADER_AUDIOBOOKS_BASE + COVERLOADER_AUDIOBOOKS_COUNT) ||
+				   (index >= COVERLOADER_BOOKSHELF_BASE && index <= COVERLOADER_HOME_CARD)) {
 			found = audiobook_thumb(path, size, index, generation, &image);
 		} else if (index >= COVERLOADER_ALBUM_GRID_BASE) {
 			found = cover_album_tile(path, size, &image);

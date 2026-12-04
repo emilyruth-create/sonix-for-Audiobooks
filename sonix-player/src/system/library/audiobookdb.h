@@ -61,6 +61,7 @@ typedef enum {
 	AUDIOBOOK_LIST_CONTINUE, // the ones started and not back at their beginning
 	AUDIOBOOK_LIST_AUTHOR,	 // the books of one author; "" is the books with none
 	AUDIOBOOK_LIST_SERIES,	 // the books of one series
+	AUDIOBOOK_LIST_GENRE,	 // the books of one genre; "" is the books with none
 } audiobook_list_t;
 
 // The orders a list can come in. Each can also be read backwards.
@@ -70,6 +71,8 @@ typedef enum {
 							// on the finished list, by when it was finished
 	AUDIOBOOK_ORDER_PLAYED, // by when it was last listened to, oldest first
 	AUDIOBOOK_ORDER_SERIES, // by the place in the series, then by title
+	AUDIOBOOK_ORDER_AUTHOR, // by author, then series and place in it, then title
+	AUDIOBOOK_ORDER_LENGTH, // by size on the card, shortest first: near enough length
 } audiobook_order_t;
 
 // A book as a list row. `name` is the title, prefixed with the book's number
@@ -115,6 +118,7 @@ unsigned audiobookdb_revision(void);
 typedef enum {
 	AUDIOBOOK_NAMES_AUTHORS,
 	AUDIOBOOK_NAMES_SERIES,
+	AUDIOBOOK_NAMES_GENRES,
 } audiobook_names_t;
 
 // Streams the authors or the series, one callback each with the name and how
@@ -212,5 +216,32 @@ int audiobookdb_bookmarks_for_each(const char *book, audiobook_bookmark_cb cb, v
 // The books on the card that have marks, by title, with how many each.
 typedef bool (*audiobook_bookmarked_book_cb)(const char *title, const char *book, int count, void *user);
 int audiobookdb_bookmarked_books_for_each(audiobook_bookmarked_book_cb cb, void *user);
+
+// ---------------------------------------------------------------------------
+// Gaps in a series
+// ---------------------------------------------------------------------------
+
+// The whole numbers from 1 to the highest numbered book of `series` that no
+// book on the card carries, smallest first, into `missing` (at most `max`).
+// Returns how many there are, which can be more than `max`. Half-numbered
+// books (2.5, the novella between two) neither fill nor make a gap.
+int audiobookdb_series_gaps(const char *series, int *missing, int max);
+
+// ---------------------------------------------------------------------------
+// Lengths and time left
+// ---------------------------------------------------------------------------
+
+// How long `book` is and how much of it lies before `seconds` into `file`
+// (one of its files), both in seconds. False while the lengths are not known
+// yet: the first call for a book starts measuring its files in the
+// background, and a later one has the answer. Safe from any thread.
+bool audiobookdb_book_progress(const char *book, const char *file, double seconds, double *total_out,
+							   double *heard_out);
+
+// The same, from where the book was left (its saved position).
+bool audiobookdb_book_progress_saved(const char *book, double *total_out, double *heard_out);
+
+// Bumped when a measurement finishes, so a page showing time left can redraw.
+unsigned audiobookdb_lengths_serial(void);
 
 #endif /* AUDIOBOOKDB_H */

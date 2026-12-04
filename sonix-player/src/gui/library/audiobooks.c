@@ -13,6 +13,7 @@
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/confirm.h"
 #include "src/gui/shell/gridpage.h"
+#include "src/gui/shell/celestial_icons.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/shell/settingsrow.h"
@@ -36,6 +37,7 @@ static lv_obj_t *books_screen;
 static lv_obj_t *names_screen;
 
 static void start_scan(void *user);
+static void gap_banner_update(void);
 
 // ---------------------------------------------------------------------------
 // Which list a page shows, and the order it is read in
@@ -52,6 +54,8 @@ typedef enum {
 	LIST_SERIES_BOOKS,
 	LIST_AUTHORS,
 	LIST_SERIES,
+	LIST_GENRE_BOOKS,
+	LIST_GENRES,
 	LIST_COUNT,
 } list_id_t;
 
@@ -62,21 +66,34 @@ typedef enum {
 	SORT_OLD,
 	SORT_PLAYED,
 	SORT_SERIES,
+	SORT_AUTHOR,
+	SORT_LONG,
+	SORT_SHORT,
 } sort_choice_t;
+
+#define SORT_CHOICES_MAX 8
 
 typedef struct {
 	const char *config_key;
 	sort_choice_t fallback;
 	int choice_count;
-	sort_choice_t choices[6];
+	sort_choice_t choices[SORT_CHOICES_MAX];
 } list_sorts_t;
 
 static const list_sorts_t LIST_SORTS[LIST_COUNT] = {
-	[LIST_LIBRARY] = {"sort_library", SORT_AZ, 5, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD, SORT_PLAYED}}, [LIST_CONTINUE] = {"sort_continue", SORT_PLAYED, 3, {SORT_PLAYED, SORT_AZ, SORT_ZA}}, [LIST_FINISHED] = {"sort_finished", SORT_NEW, 4, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}}, [LIST_AUTHOR_BOOKS] = {"sort_author_books", SORT_AZ, 4, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}}, [LIST_SERIES_BOOKS] = {"sort_series_books", SORT_SERIES, 5, {SORT_SERIES, SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}}, [LIST_AUTHORS] = {"sort_authors", SORT_AZ, 4, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}}, [LIST_SERIES] = {"sort_series", SORT_AZ, 4, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}},
+	[LIST_LIBRARY] = {"sort_library", SORT_AZ, 8, {SORT_AZ, SORT_ZA, SORT_AUTHOR, SORT_NEW, SORT_OLD, SORT_PLAYED, SORT_LONG, SORT_SHORT}},
+	[LIST_CONTINUE] = {"sort_continue", SORT_PLAYED, 4, {SORT_PLAYED, SORT_AZ, SORT_ZA, SORT_AUTHOR}},
+	[LIST_FINISHED] = {"sort_finished", SORT_NEW, 5, {SORT_AZ, SORT_ZA, SORT_AUTHOR, SORT_NEW, SORT_OLD}},
+	[LIST_AUTHOR_BOOKS] = {"sort_author_books", SORT_AZ, 6, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD, SORT_LONG, SORT_SHORT}},
+	[LIST_SERIES_BOOKS] = {"sort_series_books", SORT_SERIES, 5, {SORT_SERIES, SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}},
+	[LIST_AUTHORS] = {"sort_authors", SORT_AZ, 4, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}},
+	[LIST_SERIES] = {"sort_series", SORT_AZ, 4, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}},
+	[LIST_GENRE_BOOKS] = {"sort_genre_books", SORT_AUTHOR, 7, {SORT_AZ, SORT_ZA, SORT_AUTHOR, SORT_NEW, SORT_OLD, SORT_LONG, SORT_SHORT}},
+	[LIST_GENRES] = {"sort_genres", SORT_AZ, 4, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}},
 };
 
 static const char *const SORT_LABELS[] = {
-	[SORT_AZ] = "medialist_sort_name_az", [SORT_ZA] = "medialist_sort_name_za", [SORT_NEW] = "medialist_sort_added_new", [SORT_OLD] = "medialist_sort_added_old", [SORT_PLAYED] = "audiobook_sort_played", [SORT_SERIES] = "audiobook_sort_series",
+	[SORT_AZ] = "medialist_sort_name_az", [SORT_ZA] = "medialist_sort_name_za", [SORT_NEW] = "medialist_sort_added_new", [SORT_OLD] = "medialist_sort_added_old", [SORT_PLAYED] = "audiobook_sort_played", [SORT_SERIES] = "audiobook_sort_series", [SORT_AUTHOR] = "audiobook_sort_author", [SORT_LONG] = "audiobook_sort_longest", [SORT_SHORT] = "audiobook_sort_shortest",
 };
 
 static sort_choice_t list_sort(list_id_t list) {
@@ -101,15 +118,40 @@ static const lv_image_dsc_t *sort_icon(sort_choice_t choice) {
 	case SORT_PLAYED:
 		return &icon_sort_played;
 	case SORT_SERIES:
+	case SORT_AUTHOR:
 		return &icon_sort_series;
+	case SORT_LONG:
+	case SORT_SHORT:
+		return &icon_sort_played;
 	default:
 		return &icon_sort_az;
 	}
 }
 
 static void sort_to_order(sort_choice_t choice, audiobook_order_t *order, bool *desc) {
-	*desc = choice == SORT_ZA || choice == SORT_NEW || choice == SORT_PLAYED;
-	*order = choice == SORT_NEW || choice == SORT_OLD ? AUDIOBOOK_ORDER_ADDED : choice == SORT_PLAYED ? AUDIOBOOK_ORDER_PLAYED : choice == SORT_SERIES ? AUDIOBOOK_ORDER_SERIES : AUDIOBOOK_ORDER_NAME;
+	*desc = choice == SORT_ZA || choice == SORT_NEW || choice == SORT_PLAYED || choice == SORT_LONG;
+	switch (choice) {
+	case SORT_NEW:
+	case SORT_OLD:
+		*order = AUDIOBOOK_ORDER_ADDED;
+		break;
+	case SORT_PLAYED:
+		*order = AUDIOBOOK_ORDER_PLAYED;
+		break;
+	case SORT_SERIES:
+		*order = AUDIOBOOK_ORDER_SERIES;
+		break;
+	case SORT_AUTHOR:
+		*order = AUDIOBOOK_ORDER_AUTHOR;
+		break;
+	case SORT_LONG:
+	case SORT_SHORT:
+		*order = AUDIOBOOK_ORDER_LENGTH;
+		break;
+	default:
+		*order = AUDIOBOOK_ORDER_NAME;
+		break;
+	}
 }
 
 // The sort button's menu. `reload` puts the page back together in the new
@@ -128,7 +170,7 @@ static void sort_picked(void *user) {
 static void sort_menu_show(lv_obj_t *anchor, list_id_t list, void (*reload)(void)) {
 	const list_sorts_t *sorts = &LIST_SORTS[list];
 	sort_choice_t current = list_sort(list);
-	popover_item_t items[6];
+	popover_item_t items[SORT_CHOICES_MAX];
 	for (int i = 0; i < sorts->choice_count; i++) {
 		sort_choice_t choice = sorts->choices[i];
 		items[i] = (popover_item_t){SORT_LABELS[choice], sort_picked, (void *)(intptr_t)choice, choice == current};
@@ -216,13 +258,24 @@ static lv_obj_t *make_viewport(lv_obj_t *screen, gui_config_t *cfg, lv_obj_t **b
 // a book -- and a band of forty-eight rows read back as the viewport moves.
 // ---------------------------------------------------------------------------
 
-#define ROW_HEIGHT 100
+#define ROW_HEIGHT 112
 #define ROW_GAP 8
 #define ROW_PITCH (ROW_HEIGHT + ROW_GAP)
-#define ROW_RADIUS 12
-#define ROW_PAD 14
-#define THUMB_SIZE 72
-#define ROW_POOL COVERLOADER_AUDIOBOOKS_COUNT
+#define ROW_RADIUS 16
+#define ROW_PAD 12
+#define THUMB_SIZE 88
+// Eighteen widgets: six lines of the cover grid, three to a line, which is the
+// three and a bit that fit on the screen and a line either side.
+#define ROW_POOL COVERLOADER_BOOKSHELF_COUNT
+
+// The cover grid: three books to a line, each a square cover over its title.
+#define GRID_COLUMNS 3
+#define GRID_GAP 10
+#define GRID_PAD 6
+
+// The note at the top of a series that has books missing from it.
+#define GAP_BANNER_HEIGHT 84
+#define GAP_LIST_MAX 12
 
 // How many rows are read from the database at a time. Four times the pool, so
 // scrolling a screenful does not go back to the database.
@@ -270,13 +323,46 @@ static int window_count;
 
 static int row_width;
 
+// List or grid, kept as [audiobook] view_grid. The grid is the default: with
+// hundreds of books, covers are found faster than titles.
+static bool grid_view = true;
+static int cell_w;
+static int cell_h;
+static int grid_pitch;
+static int cover_size;
+static lv_obj_t *view_icon;
+
+// Above the first book: the note listing the books a series is missing, when
+// it is showing.
+static int list_top;
+static lv_obj_t *gap_banner;
+static lv_obj_t *gap_label;
+
+static int line_pitch(void) { return grid_view ? grid_pitch : ROW_PITCH; }
+static int per_line(void) { return grid_view ? GRID_COLUMNS : 1; }
+static int thumb_size(void) { return grid_view ? cover_size : THUMB_SIZE; }
+
+static int body_height(void) {
+	int lines = (entry_count + per_line() - 1) / per_line();
+	int height = list_top + lines * line_pitch();
+	return height > 0 ? height : 1;
+}
+
 // What the books page is showing: the list, and the author or series for the
 // two lists that are one of those.
 static list_id_t books_list = LIST_LIBRARY;
 static char books_value[256];
 static char np_book[512]; // the book playing now, for the mark
 
-static int row_slot(const row_t *row) { return COVERLOADER_AUDIOBOOKS_BASE + (int)(row - rows); }
+static int row_slot(const row_t *row) { return COVERLOADER_BOOKSHELF_BASE + (int)(row - rows); }
+
+static void row_place(row_t *row, int index) {
+	if (grid_view) {
+		lv_obj_set_pos(row->button, (index % GRID_COLUMNS) * (cell_w + GRID_GAP), list_top + (index / GRID_COLUMNS) * grid_pitch);
+	} else {
+		lv_obj_set_pos(row->button, 0, list_top + index * ROW_PITCH);
+	}
+}
 
 static bool row_at(int index, const char **name_out, const char **path_out);
 
@@ -290,6 +376,8 @@ static audiobook_list_t books_kind(void) {
 		return AUDIOBOOK_LIST_AUTHOR;
 	case LIST_SERIES_BOOKS:
 		return AUDIOBOOK_LIST_SERIES;
+	case LIST_GENRE_BOOKS:
+		return AUDIOBOOK_LIST_GENRE;
 	default:
 		return AUDIOBOOK_LIST_ALL;
 	}
@@ -376,7 +464,7 @@ static void row_bind(row_t *row, int index) {
 	}
 
 	lv_obj_set_hidden(row->button, false);
-	lv_obj_set_y(row->button, index * ROW_PITCH);
+	row_place(row, index);
 	lv_label_set_text(row->label, name);
 	row_show_glyph(row);
 	row_update_playmark(row);
@@ -400,7 +488,7 @@ static void thumbs_update(void) {
 		}
 
 		if (!row->thumb_requested) {
-			coverloader_request(row_slot(row), source, THUMB_SIZE);
+			coverloader_request(row_slot(row), source, thumb_size());
 			row->thumb_requested = true;
 		}
 
@@ -455,7 +543,7 @@ static void refresh_stale(void) {
 		row_drop_thumb(&rows[i]);
 		rows[i].index = -2; // every row now stands for a different book
 	}
-	lv_obj_set_height(book_body, entry_count > 0 ? entry_count * ROW_PITCH : 1);
+	lv_obj_set_height(book_body, body_height());
 	show_empty(empty_label, entry_count);
 }
 
@@ -473,7 +561,7 @@ static void window_update(void) {
 		scroll = 0;
 	}
 
-	int first = (scroll / ROW_PITCH) - 1;
+	int first = ((scroll - list_top) / line_pitch() - 1) * per_line();
 	if (first + ROW_POOL > entry_count) {
 		first = entry_count - ROW_POOL;
 	}
@@ -587,7 +675,8 @@ static void reload_books(void) {
 	window_first = -1;
 	window_count = 0;
 
-	lv_obj_set_height(book_body, entry_count > 0 ? entry_count * ROW_PITCH : 1);
+	gap_banner_update();
+	lv_obj_set_height(book_body, body_height());
 	lv_obj_scroll_to_y(book_list, 0, LV_ANIM_OFF);
 
 	lv_label_set_text(empty_label, books_empty_text());
@@ -674,6 +763,14 @@ static void play_book(const char *book) {
 	player_sheet_open(true);
 }
 
+void audiobooks_resume(const char *book) {
+	if (book && book[0]) {
+		char copy[512];
+		snprintf(copy, sizeof(copy), "%s", book);
+		play_book(copy);
+	}
+}
+
 void audiobooks_play_at(const char *book, const char *file, double seconds) {
 	if (!book || !book[0] || !file || !file[0]) {
 		return;
@@ -683,6 +780,34 @@ void audiobooks_play_at(const char *book, const char *file, double seconds) {
 	audiobookdb_save_position(book, file, seconds);
 	audiobookdb_touch(book);
 	player_refresh_now_playing();
+}
+
+// The book a row widget is showing, copied into `book`. False for a hidden row.
+static bool row_book(lv_obj_t *button, char *book, size_t size) {
+	int index = -1;
+	for (int i = 0; i < ROW_POOL; i++) {
+		if (rows[i].button == button) {
+			index = rows[i].index;
+			break;
+		}
+	}
+	const char *found = NULL;
+	if (!row_at(index, NULL, &found) || !found[0]) {
+		return false;
+	}
+	snprintf(book, size, "%s", found);
+	return true;
+}
+
+// Press and hold a book for its description; a tap plays it.
+static void book_held_cb(lv_event_t *e) {
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	char book[512];
+	if (row_book(lv_event_get_current_target(e), book, sizeof(book))) {
+		audiobookextras_open_summary(book);
+	}
 }
 
 static void book_clicked_cb(lv_event_t *e) {
@@ -709,6 +834,86 @@ static void book_clicked_cb(lv_event_t *e) {
 
 static void books_sort_cb(lv_event_t *e) { sort_menu_show(lv_event_get_current_target(e), books_list, reload_books); }
 
+// Lays one row widget out as a line of the list or a cell of the grid.
+static void row_apply_view(row_t *row) {
+	lv_obj_t *b = row->button;
+	if (grid_view) {
+		lv_obj_set_size(b, cell_w, cell_h);
+		lv_obj_set_style_pad_all(b, GRID_PAD, 0);
+		lv_obj_set_style_pad_row(b, 6, 0);
+		lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+		lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_size(row->icon, cover_size, cover_size);
+		lv_obj_set_flex_grow(row->label, 0);
+		lv_obj_set_width(row->label, cell_w - 2 * GRID_PAD);
+		lv_obj_set_style_text_font(row->label, &font_ui_20, 0);
+		lv_obj_set_style_text_align(row->label, LV_TEXT_ALIGN_CENTER, 0);
+		lv_obj_set_style_max_height(row->label, 2 * lv_font_get_line_height(&font_ui_20) + lv_obj_get_style_text_line_space(row->label, LV_PART_MAIN), 0);
+		// The mark lies along the top edge of the cell, over the cover.
+		lv_obj_set_size(row->playmark, 48, PLAYMARK_WIDTH);
+		lv_obj_align(row->playmark, LV_ALIGN_TOP_MID, 0, -GRID_PAD + 1);
+	} else {
+		lv_obj_set_size(b, row_width, ROW_HEIGHT);
+		lv_obj_set_style_pad_all(b, ROW_PAD, 0);
+		lv_obj_set_style_pad_column(b, ROW_PAD + 4, 0);
+		lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_size(row->icon, THUMB_SIZE, THUMB_SIZE);
+		lv_obj_set_width(row->label, LV_SIZE_CONTENT);
+		lv_obj_set_flex_grow(row->label, 1);
+		lv_obj_set_style_text_font(row->label, &font_ui_24, 0);
+		lv_obj_set_style_text_align(row->label, LV_TEXT_ALIGN_LEFT, 0);
+		lv_obj_set_style_max_height(row->label, 2 * lv_font_get_line_height(&font_ui_24) + lv_obj_get_style_text_line_space(row->label, LV_PART_MAIN), 0);
+		lv_obj_set_size(row->playmark, PLAYMARK_WIDTH, PLAYMARK_HEIGHT);
+		lv_obj_align(row->playmark, LV_ALIGN_LEFT_MID, PLAYMARK_INSET - ROW_PAD, 0);
+	}
+}
+
+// The thumbnails are asked for at the size of the view, so a switch drops them
+// all and the rows ask again.
+static void books_relayout(void) {
+	for (int i = 0; i < ROW_POOL; i++) {
+		row_drop_thumb(&rows[i]);
+		row_apply_view(&rows[i]);
+		rows[i].index = -2;
+	}
+	lv_image_set_src(view_icon, grid_view ? &icon_cel_view_list : &icon_cel_view_grid);
+	lv_obj_set_height(book_body, body_height());
+	lv_obj_scroll_to_y(book_list, 0, LV_ANIM_OFF);
+	window_update();
+}
+
+static void books_view_cb(lv_event_t *e) {
+	(void)e;
+	grid_view = !grid_view;
+	config_set_int("audiobook", "view_grid", grid_view ? 1 : 0);
+	config_save();
+	books_relayout();
+}
+
+// On a series' page: which numbers of it are not on the card.
+static void gap_banner_update(void) {
+	int missing[GAP_LIST_MAX];
+	int count = books_list == LIST_SERIES_BOOKS ? audiobookdb_series_gaps(books_value, missing, GAP_LIST_MAX) : 0;
+	if (count == 0) {
+		lv_obj_set_hidden(gap_banner, true);
+		list_top = 0;
+		return;
+	}
+	char text[256];
+	int used = snprintf(text, sizeof(text), "%s ", tr(count == 1 ? "audiobook_series_missing_one" : "audiobook_series_missing"));
+	int shown = count < GAP_LIST_MAX ? count : GAP_LIST_MAX;
+	for (int i = 0; i < shown && used < (int)sizeof(text); i++) {
+		used += snprintf(text + used, sizeof(text) - used, "%s#%d", i ? ", " : "", missing[i]);
+	}
+	if (count > shown && used < (int)sizeof(text)) {
+		snprintf(text + used, sizeof(text) - used, " +%d", count - shown);
+	}
+	lv_label_set_text(gap_label, text);
+	lv_obj_set_hidden(gap_banner, false);
+	list_top = GAP_BANNER_HEIGHT;
+}
+
 static void books_loaded_cb(lv_event_t *e) {
 	(void)e;
 	// A scan, or a book reaching its end, may have happened since.
@@ -731,12 +936,40 @@ static void books_unloaded_cb(lv_event_t *e) {
 static void build_books_page(gui_config_t *cfg) {
 	lv_obj_add_style(books_screen, &theme_style_screen, 0);
 	books_title = settingsrow_title(books_screen, cfg, "audiobooks");
-	settingsrow_title_corner_slots(books_title, cfg, 1);
+	settingsrow_title_corner_slots(books_title, cfg, 2);
 	lv_obj_t *sort_btn = corner_button(books_screen, cfg, 0, &icon_sort_az, books_sort_cb);
 	books_sort_icon = lv_obj_get_child(sort_btn, 0);
+	grid_view = config_get_int("audiobook", "view_grid", 1) != 0;
+	lv_obj_t *view_btn = corner_button(books_screen, cfg, 1, grid_view ? &icon_cel_view_list : &icon_cel_view_grid, books_view_cb);
+	view_icon = lv_obj_get_child(view_btn, 0);
 
 	row_width = cfg->screen_width - 2 * cfg->padding;
+	cell_w = (row_width - (GRID_COLUMNS - 1) * GRID_GAP) / GRID_COLUMNS;
+	cover_size = cell_w - 2 * GRID_PAD;
+	cell_h = GRID_PAD + cover_size + 6 + 2 * lv_font_get_line_height(&font_ui_20) + GRID_PAD + 4;
+	grid_pitch = cell_h + GRID_GAP;
 	book_list = make_viewport(books_screen, cfg, &book_body, &empty_label, row_width, books_scroll_cb);
+
+	gap_banner = lv_obj_create(book_body);
+	lv_obj_set_size(gap_banner, row_width, GAP_BANNER_HEIGHT - ROW_GAP - 4);
+	lv_obj_set_pos(gap_banner, 0, 0);
+	lv_obj_add_style(gap_banner, &theme_style_card, 0);
+	lv_obj_set_style_radius(gap_banner, ROW_RADIUS, 0);
+	lv_obj_set_style_border_width(gap_banner, 2, 0);
+	lv_obj_set_style_border_color(gap_banner, lv_color_hex(CELESTIAL_WARN), 0);
+	lv_obj_set_style_pad_hor(gap_banner, 16, 0);
+	lv_obj_set_style_pad_ver(gap_banner, 6, 0);
+	lv_obj_set_scrollable(gap_banner, false);
+	lv_obj_set_clickable(gap_banner, false);
+	lv_obj_set_event_bubble(gap_banner, true);
+	gap_label = lv_label_create(gap_banner);
+	lv_obj_set_width(gap_label, lv_pct(100));
+	lv_label_set_long_mode(gap_label, LV_LABEL_LONG_DOT);
+	lv_obj_set_style_max_height(gap_label, 2 * lv_font_get_line_height(&font_ui_22), 0);
+	lv_obj_set_style_text_font(gap_label, &font_ui_22, 0);
+	lv_obj_set_style_text_color(gap_label, lv_color_hex(CELESTIAL_WARN), 0);
+	lv_obj_center(gap_label);
+	lv_obj_set_hidden(gap_banner, true);
 
 	for (int i = 0; i < ROW_POOL; i++) {
 		row_t *row = &rows[i];
@@ -753,7 +986,8 @@ static void build_books_page(gui_config_t *cfg) {
 		lv_obj_set_style_pad_column(row->button, ROW_PAD, 0);
 		lv_obj_set_hidden(row->button, true);
 		lv_obj_set_event_bubble(row->button, true); // so the player sheet can be dragged in
-		lv_obj_add_event_cb(row->button, book_clicked_cb, LV_EVENT_CLICKED, NULL);
+		lv_obj_add_event_cb(row->button, book_clicked_cb, LV_EVENT_SHORT_CLICKED, NULL);
+		lv_obj_add_event_cb(row->button, book_held_cb, LV_EVENT_LONG_PRESSED, NULL);
 		lv_obj_set_flex_flow(row->button, LV_FLEX_FLOW_ROW);
 		lv_obj_set_flex_align(row->button, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
@@ -789,6 +1023,7 @@ static void build_books_page(gui_config_t *cfg) {
 		row->has_thumb = false;
 		row->thumb_requested = false;
 		row->thumb_settled = false;
+		row_apply_view(row);
 	}
 
 	thumb_timer = lv_timer_create(thumb_timer_cb, THUMB_POLL_MS, NULL);
@@ -820,6 +1055,7 @@ typedef struct {
 typedef struct {
 	char *name;
 	int books;
+	int gaps; // books missing from a series; -1 until counted (when first shown)
 } name_entry_t;
 
 static lv_obj_t *names_title;
@@ -856,12 +1092,15 @@ static bool names_add_cb(const char *name, int books, void *user) {
 		return false;
 	}
 	names[name_count].books = books;
+	names[name_count].gaps = -1;
 	name_count++;
 	return true;
 }
 
 // The name a row shows: the books with no author are one row of their own.
-static const char *shown_name(const char *name) { return name[0] ? name : tr("audiobook_unknown_author"); }
+static const char *shown_name(const char *name) {
+	return name[0] ? name : tr(names_kind == LIST_GENRES ? "audiobook_unknown_genre" : "audiobook_unknown_author");
+}
 
 static void name_row_bind(name_row_t *row, int index) {
 	if (row->index == index) {
@@ -875,7 +1114,18 @@ static void name_row_bind(name_row_t *row, int index) {
 	lv_obj_set_hidden(row->button, false);
 	lv_obj_set_y(row->button, index * NAME_ROW_PITCH);
 	lv_label_set_text(row->label, shown_name(names[index].name));
-	lv_label_set_text_fmt(row->count, "%d", names[index].books);
+	name_entry_t *entry = &names[index];
+	if (names_kind == LIST_SERIES && entry->gaps < 0) {
+		entry->gaps = audiobookdb_series_gaps(entry->name, NULL, 0);
+	}
+	if (names_kind == LIST_SERIES && entry->gaps > 0) {
+		// A series with holes in it says so in the warm colour, on the list itself.
+		lv_label_set_text_fmt(row->count, "%d  \xE2\x80\xA2  %d %s", entry->books, entry->gaps, tr("audiobook_missing_short"));
+		lv_obj_set_style_text_color(row->count, lv_color_hex(CELESTIAL_WARN), 0);
+	} else {
+		lv_label_set_text_fmt(row->count, "%d", entry->books);
+		lv_obj_remove_local_style_prop(row->count, LV_STYLE_TEXT_COLOR, 0);
+	}
 }
 
 static void names_window_update(void) {
@@ -911,11 +1161,12 @@ static void reload_names(void) {
 	sort_choice_t choice = list_sort(names_kind);
 	bool by_added = choice == SORT_NEW || choice == SORT_OLD;
 	bool desc = choice == SORT_ZA || choice == SORT_NEW;
-	audiobookdb_names_for_each(names_kind == LIST_SERIES ? AUDIOBOOK_NAMES_SERIES : AUDIOBOOK_NAMES_AUTHORS, by_added, desc, names_add_cb, NULL);
+	audiobook_names_t kind = names_kind == LIST_SERIES ? AUDIOBOOK_NAMES_SERIES : names_kind == LIST_GENRES ? AUDIOBOOK_NAMES_GENRES : AUDIOBOOK_NAMES_AUTHORS;
+	audiobookdb_names_for_each(kind, by_added, desc, names_add_cb, NULL);
 
 	lv_obj_set_height(names_body, name_count > 0 ? name_count * NAME_ROW_PITCH : 1);
 	lv_obj_scroll_to_y(names_list, 0, LV_ANIM_OFF);
-	lv_label_set_text(names_empty, tr(names_kind == LIST_SERIES ? "audiobook_series_empty" : "audiobook_empty_note"));
+	lv_label_set_text(names_empty, tr(names_kind == LIST_SERIES ? "audiobook_series_empty" : names_kind == LIST_GENRES ? "audiobook_genres_empty" : "audiobook_empty_note"));
 	show_empty(names_empty, name_count);
 	lv_image_set_src(names_sort_icon, sort_icon(choice));
 	names_window_update();
@@ -923,7 +1174,7 @@ static void reload_names(void) {
 
 static void names_open(list_id_t kind) {
 	names_kind = kind;
-	lv_label_set_text(names_title, tr(kind == LIST_SERIES ? "audiobook_series" : "audiobook_authors"));
+	lv_label_set_text(names_title, tr(kind == LIST_SERIES ? "audiobook_series" : kind == LIST_GENRES ? "audiobook_genres" : "audiobook_authors"));
 	reload_names();
 	switch_screen(names_screen);
 }
@@ -943,7 +1194,8 @@ static void name_clicked_cb(lv_event_t *e) {
 		}
 		char value[256];
 		snprintf(value, sizeof(value), "%s", names[index].name);
-		books_open(names_kind == LIST_SERIES ? LIST_SERIES_BOOKS : LIST_AUTHOR_BOOKS, value, shown_name(value));
+		list_id_t list = names_kind == LIST_SERIES ? LIST_SERIES_BOOKS : names_kind == LIST_GENRES ? LIST_GENRE_BOOKS : LIST_AUTHOR_BOOKS;
+		books_open(list, value, shown_name(value));
 		return;
 	}
 }
@@ -1010,6 +1262,8 @@ static void open_library(void) { books_open(LIST_LIBRARY, NULL, tr("audiobook_li
 static void open_series(void) { names_open(LIST_SERIES); }
 static void open_authors(void) { names_open(LIST_AUTHORS); }
 static void open_continue(void) { books_open(LIST_CONTINUE, NULL, tr("audiobook_continue")); }
+static void open_genres(void) { names_open(LIST_GENRES); }
+static void open_finished(void) { books_open(LIST_FINISHED, NULL, tr("audiobook_finished")); }
 
 static void finished_cb(lv_event_t *e) {
 	(void)e;
@@ -1060,10 +1314,12 @@ static void section_loaded_cb(lv_event_t *e) {
 
 static void build_section_page(gui_config_t *cfg) {
 	const grid_entry_t entries[] = {
-		{"audiobook_library", &icon_menu_audiobook_library, NULL, open_library},
-		{"audiobook_series", &icon_menu_audiobook_series, NULL, open_series},
-		{"audiobook_authors", &icon_menu_audiobook_author, NULL, open_authors},
-		{"audiobook_continue", &icon_menu_audiobook_continue, NULL, open_continue},
+		{"audiobook_library", &icon_cel_library, NULL, open_library},
+		{"audiobook_continue", &icon_cel_continue, NULL, open_continue},
+		{"audiobook_series", &icon_cel_series, NULL, open_series},
+		{"audiobook_authors", &icon_cel_authors, NULL, open_authors},
+		{"audiobook_genres", &icon_cel_genres, NULL, open_genres},
+		{"audiobook_finished", &icon_cel_finished, NULL, open_finished},
 	};
 	// The Music page's grid of two by three, so the tiles are the same size.
 	section_grid =
