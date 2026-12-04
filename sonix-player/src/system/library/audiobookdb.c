@@ -1,6 +1,7 @@
 #define _GNU_SOURCE 1 // strcasestr
 #include "audiobookdb.h"
 
+#include "src/system/decode/decode.h"
 #include "src/system/decode/mp4.h"
 #include "src/system/library/id3chap.h"
 #include "src/system/library/vorbischap.h"
@@ -32,7 +33,8 @@
 // PRAGMA user_version of an index whose rows carry authors, series, folder
 // books of any format and summaries. Anything lower was written by an older
 // scan.
-#define SCHEMA_VERSION 4
+// 5: the genre column and the measured lengths of the parts.
+#define SCHEMA_VERSION 5
 
 // Bookmarks kept per book at most; a mark this close to another one in the
 // same file replaces it rather than standing beside it.
@@ -136,7 +138,7 @@ bool audiobookdb_open(const char *db_path) {
 		 "path TEXT PRIMARY KEY, name TEXT COLLATE NOCASE, size INT, mtime INT,"
 		 "last_played INT DEFAULT 0, resume_file TEXT, resume_pos REAL,"
 		 "author TEXT DEFAULT '', series TEXT DEFAULT '', series_part REAL, added INT DEFAULT 0,"
-		 "folder INT DEFAULT 0, summary TEXT)");
+		 "folder INT DEFAULT 0, summary TEXT, genre TEXT DEFAULT '', seconds REAL)");
 
 	// The columns a database written by an older scan does not have. They fail
 	// harmlessly once they are there, and must run after the CREATE, or on a
@@ -147,11 +149,16 @@ bool audiobookdb_open(const char *db_path) {
 	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN series TEXT DEFAULT ''");
 	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN series_part REAL");
 	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN added INT DEFAULT 0");
+	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN genre TEXT DEFAULT ''");
+	// The book's length in seconds, measured the first time it is opened (a
+	// folder book's is the sum of its parts). NULL until then.
+	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN seconds REAL");
 	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN folder INT DEFAULT 0");
 	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN summary TEXT");
 
 	// The files of the folder books, a row each, in the book's order.
-	exec("CREATE TABLE IF NOT EXISTS AUDIOBOOK_PARTS(path TEXT PRIMARY KEY, book TEXT, idx INT, title TEXT)");
+	exec("CREATE TABLE IF NOT EXISTS AUDIOBOOK_PARTS(path TEXT PRIMARY KEY, book TEXT, idx INT, title TEXT, seconds REAL)");
+	exec_quiet("ALTER TABLE AUDIOBOOK_PARTS ADD COLUMN seconds REAL");
 	exec("CREATE INDEX IF NOT EXISTS AUDIOBOOK_PARTS_BOOK ON AUDIOBOOK_PARTS(book, idx)");
 
 	// The books heard to the end. Deliberately not a column: a rescan wipes
@@ -280,6 +287,16 @@ static void order_clause(char *out, size_t size, audiobook_order_t order, bool d
 	case AUDIOBOOK_ORDER_PLAYED:
 		snprintf(out, size, "t.last_played %s, t.name COLLATE listorder", dir);
 		break;
+	case AUDIOBOOK_ORDER_AUTHOR:
+		// The books with no author go last, whichever way round.
+		snprintf(out, size,
+				 "t.author = '', t.author COLLATE listorder %s, t.series COLLATE listorder, t.series_part IS NULL,"
+				 " t.series_part, t.name COLLATE listorder",
+				 dir);
+		break;
+	case AUDIOBOOK_ORDER_LENGTH:
+		snprintf(out, size, "t.size %s, t.name COLLATE listorder", dir);
+		break;
 	case AUDIOBOOK_ORDER_SERIES:
 		// The books with no number go after the numbered ones.
 		snprintf(out, size, "t.series_part IS NULL, t.series_part %s, t.name COLLATE listorder %s", dir, dir);
@@ -297,8 +314,8 @@ audiobookdb_index_t *audiobookdb_index_open(audiobook_list_t kind, const char *v
 	}
 	ix->with_part = kind == AUDIOBOOK_LIST_SERIES;
 
-	char orderby[160];
-	char sql[640];
+	char orderby[256];
+	char sql[800];
 	switch (kind) {
 	case AUDIOBOOK_LIST_FINISHED:
 		// The join keeps a book that has left the card out of the list without
@@ -321,6 +338,10 @@ audiobookdb_index_t *audiobookdb_index_open(audiobook_list_t kind, const char *v
 		order_clause(orderby, sizeof(orderby), order, desc, "t.added");
 		snprintf(sql, sizeof(sql), "SELECT t.rowid FROM AUDIOBOOK_TABLE t WHERE t.author = ?1 COLLATE NOCASE ORDER BY %s", orderby);
 		break;
+	case AUDIOBOOK_LIST_GENRE:
+		order_clause(orderby, sizeof(orderby), order, desc, "t.added");
+		snprintf(sql, sizeof(sql), "SELECT t.rowid FROM AUDIOBOOK_TABLE t WHERE t.genre = ?1 COLLATE NOCASE ORDER BY %s", orderby);
+		break;
 	case AUDIOBOOK_LIST_SERIES:
 		order_clause(orderby, sizeof(orderby), order, desc, "t.added");
 		snprintf(sql, sizeof(sql), "SELECT t.rowid FROM AUDIOBOOK_TABLE t WHERE t.series = ?1 COLLATE NOCASE ORDER BY %s", orderby);
@@ -337,7 +358,7 @@ audiobookdb_index_t *audiobookdb_index_open(audiobook_list_t kind, const char *v
 	int capacity = 0;
 	sqlite3_stmt *stmt = NULL;
 	if (db && sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
-		if (kind == AUDIOBOOK_LIST_AUTHOR || kind == AUDIOBOOK_LIST_SERIES) {
+		if (kind == AUDIOBOOK_LIST_AUTHOR || kind == AUDIOBOOK_LIST_SERIES || kind == AUDIOBOOK_LIST_GENRE) {
 			sqlite3_bind_text(stmt, 1, value ? value : "", -1, SQLITE_TRANSIENT);
 		}
 		while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -438,7 +459,7 @@ int audiobookdb_names_for_each(audiobook_names_t kind, bool by_added, bool desc,
 	if (!cb) {
 		return 0;
 	}
-	const char *column = kind == AUDIOBOOK_NAMES_SERIES ? "series" : "author";
+	const char *column = kind == AUDIOBOOK_NAMES_SERIES ? "series" : kind == AUDIOBOOK_NAMES_GENRES ? "genre" : "author";
 	const char *where = kind == AUDIOBOOK_NAMES_SERIES ? "WHERE series != ''" : "";
 	const char *dir = desc ? "DESC" : "ASC";
 	char orderby[128];
@@ -1308,6 +1329,7 @@ typedef struct {
 	char title[256];
 	char author[256];
 	char series[256];
+	char genre[128];
 	double series_part; // -1: none
 	long long added;
 	long long size;
@@ -1352,6 +1374,7 @@ static void fill_from_folders(book_t *b, const char *rel) {
 static void book_from_tags(book_t *b, const song_metadata_t *tags) {
 	snprintf(b->author, sizeof(b->author), "%s", tags->album_artist[0] ? tags->album_artist : tags->artist);
 	snprintf(b->series, sizeof(b->series), "%s", tags->series);
+	snprintf(b->genre, sizeof(b->genre), "%s", tags->genre);
 	b->series_part = series_number(tags->series_part, false, NULL);
 }
 
@@ -1362,9 +1385,9 @@ static void insert_book(const char *path, const book_t *b) {
 	// table before wiping, and each insert copies its own back.
 	if (sqlite3_prepare_v2(db,
 						   "INSERT OR REPLACE INTO AUDIOBOOK_TABLE"
-						   "(path,name,size,mtime,author,series,series_part,added,folder,summary,"
+						   "(path,name,size,mtime,author,series,series_part,added,folder,summary,genre,"
 						   "last_played,resume_file,resume_pos)"
-						   " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,"
+						   " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,"
 						   "COALESCE((SELECT last_played FROM old_state WHERE path=?1),0),"
 						   "(SELECT resume_file FROM old_state WHERE path=?1),"
 						   "(SELECT resume_pos FROM old_state WHERE path=?1))",
@@ -1389,6 +1412,7 @@ static void insert_book(const char *path, const book_t *b) {
 	} else {
 		sqlite3_bind_null(stmt, 10);
 	}
+	sqlite3_bind_text(stmt, 11, b->genre, -1, SQLITE_TRANSIENT);
 	sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
 
@@ -1817,4 +1841,296 @@ void audiobookdb_scan_stop(void) {
 	if (scan_running) {
 		scan_cancel = true;
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Gaps in a series
+// ---------------------------------------------------------------------------
+
+#define SERIES_GAP_LIMIT 200 // a "series" numbered past this is not one worth filling in
+
+int audiobookdb_series_gaps(const char *series, int *missing, int max) {
+	if (!series || !series[0]) {
+		return 0;
+	}
+	bool have[SERIES_GAP_LIMIT + 1] = {false};
+	int highest = 0;
+
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db,
+								 "SELECT DISTINCT series_part FROM AUDIOBOOK_TABLE"
+								 " WHERE series = ?1 COLLATE NOCASE AND series_part IS NOT NULL",
+								 -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, series, -1, SQLITE_TRANSIENT);
+		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			double part = sqlite3_column_double(stmt, 0);
+			int whole = (int)part;
+			if (part != (double)whole || whole < 1 || whole > SERIES_GAP_LIMIT) {
+				continue; // 2.5, 0 or a year: not a place in the run
+			}
+			have[whole] = true;
+			if (whole > highest) {
+				highest = whole;
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+
+	int count = 0;
+	for (int n = 1; n < highest; n++) {
+		if (!have[n]) {
+			if (missing && count < max) {
+				missing[count] = n;
+			}
+			count++;
+		}
+	}
+	return count;
+}
+
+// ---------------------------------------------------------------------------
+// Lengths and time left
+//
+// A book's length is the sum of its files' lengths, and finding a file's
+// length means opening it. Doing that for every file at the scan would make a
+// scan of a big library several times slower for the sake of books that may
+// never be opened, so it happens the first time a book's progress is asked
+// for, on a thread of its own, and is kept: AUDIOBOOK_PARTS.seconds per file,
+// AUDIOBOOK_TABLE.seconds for the whole book. -1 marks a file that could not be
+// measured, so it is not tried again on every refresh.
+// ---------------------------------------------------------------------------
+
+static pthread_mutex_t measure_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool measure_running;
+static char measure_pending[512];
+static volatile unsigned lengths_serial;
+
+unsigned audiobookdb_lengths_serial(void) { return lengths_serial; }
+
+static double measure_file(const char *path) {
+	decoder_t *dec = decoder_open_info(path, decode_detect_format(path));
+	if (!dec) {
+		return -1;
+	}
+	uint64_t frames = decoder_total_pcm_frames(dec);
+	int rate = decoder_sample_rate(dec);
+	decoder_close(dec);
+	if (rate <= 0 || frames == 0) {
+		return -1;
+	}
+	return (double)frames / (double)rate;
+}
+
+typedef struct {
+	char **paths;
+	int count;
+	int capacity;
+} pathlist_t;
+
+static bool pathlist_add(pathlist_t *list, const char *path) {
+	if (list->count == list->capacity) {
+		int grown = list->capacity ? list->capacity * 2 : 32;
+		char **bigger = realloc(list->paths, (size_t)grown * sizeof(*bigger));
+		if (!bigger) {
+			return false;
+		}
+		list->paths = bigger;
+		list->capacity = grown;
+	}
+	list->paths[list->count] = strdup(path);
+	if (!list->paths[list->count]) {
+		return false;
+	}
+	list->count++;
+	return true;
+}
+
+static void pathlist_free(pathlist_t *list) {
+	for (int i = 0; i < list->count; i++) {
+		free(list->paths[i]);
+	}
+	free(list->paths);
+	memset(list, 0, sizeof(*list));
+}
+
+static void set_seconds(const char *sql, const char *path, double seconds) {
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_double(stmt, 1, seconds);
+		sqlite3_bind_text(stmt, 2, path, -1, SQLITE_TRANSIENT);
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+}
+
+// Measures what is not measured yet of one book and writes its total.
+static void measure_book(const char *book) {
+	pathlist_t todo = {0};
+	bool folder = false;
+
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "SELECT folder FROM AUDIOBOOK_TABLE WHERE path=?", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, book, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			folder = sqlite3_column_int(stmt, 0) != 0;
+		}
+		sqlite3_finalize(stmt);
+	}
+	if (folder && db &&
+		sqlite3_prepare_v2(db, "SELECT path FROM AUDIOBOOK_PARTS WHERE book=? AND seconds IS NULL ORDER BY idx", -1, &stmt,
+						   NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, book, -1, SQLITE_TRANSIENT);
+		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *path = (const char *)sqlite3_column_text(stmt, 0);
+			if (path && !pathlist_add(&todo, path)) {
+				break;
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+
+	if (!folder) {
+		set_seconds("UPDATE AUDIOBOOK_TABLE SET seconds=?1 WHERE path=?2", book, measure_file(book));
+		return;
+	}
+
+	// Outside the database lock: opening a file is a card read, and the
+	// interface must not wait on it.
+	for (int i = 0; i < todo.count; i++) {
+		set_seconds("UPDATE AUDIOBOOK_PARTS SET seconds=?1 WHERE path=?2", todo.paths[i], measure_file(todo.paths[i]));
+	}
+	pathlist_free(&todo);
+
+	// The total: the sum, or -1 when any file could not be measured.
+	pthread_mutex_lock(&db_lock);
+	if (db && sqlite3_prepare_v2(db,
+								 "UPDATE AUDIOBOOK_TABLE SET seconds = (SELECT CASE WHEN COUNT(*) = 0 THEN -1"
+								 " WHEN MIN(COALESCE(seconds, -1)) < 0 THEN -1 ELSE SUM(seconds) END"
+								 " FROM AUDIOBOOK_PARTS WHERE book=?1) WHERE path=?1",
+								 -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, book, -1, SQLITE_TRANSIENT);
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+}
+
+static void *measure_thread(void *arg) {
+	(void)arg;
+	for (;;) {
+		char book[512];
+		pthread_mutex_lock(&measure_lock);
+		if (!measure_pending[0]) {
+			measure_running = false;
+			pthread_mutex_unlock(&measure_lock);
+			return NULL;
+		}
+		snprintf(book, sizeof(book), "%s", measure_pending);
+		measure_pending[0] = '\0';
+		pthread_mutex_unlock(&measure_lock);
+
+		measure_book(book);
+		lengths_serial++;
+	}
+}
+
+static void request_measure(const char *book) {
+	pthread_mutex_lock(&measure_lock);
+	snprintf(measure_pending, sizeof(measure_pending), "%s", book);
+	if (!measure_running) {
+		pthread_t thread;
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		if (pthread_create(&thread, &attr, measure_thread, NULL) == 0) {
+			measure_running = true;
+		} else {
+			measure_pending[0] = '\0';
+		}
+		pthread_attr_destroy(&attr);
+	}
+	pthread_mutex_unlock(&measure_lock);
+}
+
+bool audiobookdb_book_progress(const char *book, const char *file, double seconds, double *total_out,
+							   double *heard_out) {
+	if (total_out) {
+		*total_out = 0;
+	}
+	if (heard_out) {
+		*heard_out = 0;
+	}
+	if (!book || !book[0]) {
+		return false;
+	}
+
+	double total = -1;
+	double before = 0;
+	bool known = false;
+	bool folder = false;
+	bool measure = false;
+
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "SELECT seconds, folder FROM AUDIOBOOK_TABLE WHERE path=?", -1, &stmt, NULL) ==
+				  SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, book, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			folder = sqlite3_column_int(stmt, 1) != 0;
+			if (sqlite3_column_type(stmt, 0) == SQLITE_NULL) {
+				measure = true;
+			} else {
+				total = sqlite3_column_double(stmt, 0);
+				known = total > 0;
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	if (known && folder && file && file[0] && db &&
+		sqlite3_prepare_v2(db,
+						   "SELECT COALESCE(SUM(seconds), 0) FROM AUDIOBOOK_PARTS WHERE book=?1"
+						   " AND idx < (SELECT idx FROM AUDIOBOOK_PARTS WHERE path=?2)",
+						   -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, book, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(stmt, 2, file, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			before = sqlite3_column_double(stmt, 0);
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+
+	if (measure) {
+		request_measure(book);
+	}
+	if (!known) {
+		return false;
+	}
+	double heard = before + (seconds > 0 ? seconds : 0);
+	if (heard > total) {
+		heard = total;
+	}
+	if (total_out) {
+		*total_out = total;
+	}
+	if (heard_out) {
+		*heard_out = heard;
+	}
+	return true;
+}
+
+bool audiobookdb_book_progress_saved(const char *book, double *total_out, double *heard_out) {
+	char file[512];
+	double seconds = 0;
+	if (!audiobookdb_get_position(book, file, sizeof(file), &seconds)) {
+		file[0] = '\0';
+		seconds = 0;
+	}
+	return audiobookdb_book_progress(book, file, seconds, total_out, heard_out);
 }

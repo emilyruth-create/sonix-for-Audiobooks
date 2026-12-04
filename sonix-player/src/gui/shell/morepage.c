@@ -1,5 +1,7 @@
 #include "morepage.h"
 
+#include <string.h>
+
 #include "src/gui/audio/dacpage.h"
 #include "src/gui/audio/metronomepage.h"
 #include "src/gui/ebook/ebookpage.h"
@@ -64,10 +66,21 @@ tile_order_t app_tile_order = {
 };
 
 static void rebuild(void) {
-	int count = tile_order_count(&app_tile_order, TILE_VISIBLE);
+	// The home screen is the audiobook one now and has no app tiles, so the
+	// apps Rearrange puts on Home come first here, then the rest of More.
+	// Audiobooks is left out: the home screen is it. "Not in use" hides an app.
 	grid_entry_t entries[TILE_ORDER_MAX];
-	for (int i = 0; i < count; i++) {
-		entries[i] = tiles[tile_order_at(&app_tile_order, TILE_VISIBLE, i)].entry;
+	int count = 0;
+	static const int groups[] = {TILE_HOME, TILE_VISIBLE};
+	for (int g = 0; g < 2; g++) {
+		int n = tile_order_count(&app_tile_order, groups[g]);
+		for (int i = 0; i < n && count < TILE_ORDER_MAX; i++) {
+			const grid_entry_t *entry = &tiles[tile_order_at(&app_tile_order, groups[g], i)].entry;
+			if (entry->label && strcmp(entry->label, "audiobooks") == 0) {
+				continue;
+			}
+			entries[count++] = *entry;
+		}
 	}
 	gridpage_set_entries(tile_grid, grid_cfg, entries, count, 2, 3, true);
 	lv_obj_scroll_to_y(tile_grid, 0, LV_ANIM_OFF);

@@ -437,6 +437,16 @@ void audiobookextras_open_current_bookmarks(void) {
 	switcher_set_player_return(marks_screen);
 }
 
+void audiobookextras_open_summary(const char *book) {
+	if (!book || !book[0]) {
+		return;
+	}
+	char copy[512];
+	snprintf(copy, sizeof(copy), "%s", book); // remember_book may be handed its own buffer
+	remember_book(copy);
+	switch_screen(summary_screen);
+}
+
 void audiobookextras_open_current_summary(void) {
 	char book[512];
 	if (!audiobook_current_book(book, sizeof(book), NULL, 0)) {

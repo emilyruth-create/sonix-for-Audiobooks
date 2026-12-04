@@ -20,6 +20,10 @@ void audiobooks_init(gui_config_t *cfg);
 // Starts `book` (a file, or a folder book's folder) in `file` at `seconds`,
 // and writes that as where the book stands. The player is left as it is: the
 // caller decides whether it comes up.
+// Plays a book from where it was left and opens the player: the home screen's
+// Continue card.
+void audiobooks_resume(const char *book);
+
 void audiobooks_play_at(const char *book, const char *file, double seconds);
 
 #endif /* AUDIOBOOKS_H */

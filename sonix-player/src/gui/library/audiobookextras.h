@@ -22,4 +22,7 @@ void audiobookextras_add_bookmark(void);
 void audiobookextras_open_current_bookmarks(void);
 void audiobookextras_open_current_summary(void);
 
+// One book's summary, from a list: long-press a book on the books page.
+void audiobookextras_open_summary(const char *book);
+
 #endif /* AUDIOBOOKEXTRAS_H */

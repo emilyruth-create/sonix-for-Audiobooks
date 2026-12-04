@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112"><defs>
+<linearGradient id="dusk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8FD3FF"/><stop offset="0.55" stop-color="#A88BFF"/><stop offset="1" stop-color="#FF8AD8"/></linearGradient>
+<linearGradient id="dawn" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE9A8"/><stop offset="0.5" stop-color="#FFB98A"/><stop offset="1" stop-color="#FF86C8"/></linearGradient>
+<linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7FE7FF"/><stop offset="1" stop-color="#5B7CFF"/></linearGradient>
+<linearGradient id="night" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3A3F9E"/><stop offset="1" stop-color="#1E2363"/></linearGradient>
+<radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#FFE9A8" stop-opacity="0.9"/><stop offset="1" stop-color="#FFE9A8" stop-opacity="0"/></radialGradient>
+</defs><circle cx="56" cy="56" r="27" fill="url(#dusk)"/><ellipse cx="56" cy="58" rx="46" ry="13" fill="none" stroke="url(#dawn)" stroke-width="6" transform="rotate(-18 56 58)"/><path d="M30 58 a27 27 0 0 0 52 0" fill="url(#dusk)" /><circle cx="46" cy="44" r="6" fill="#fff" opacity="0.35"/><path d="M94,11 Q96.52,17.48 103,20 Q96.52,22.52 94,29 Q91.48,22.52 85,20 Q91.48,17.48 94,11Z" fill="url(#dawn)"/><path d="M18,85 Q19.96,90.04 25,92 Q19.96,93.96 18,99 Q16.04,93.96 11,92 Q16.04,90.04 18,85Z" fill="#BFE8FF"/></svg>
