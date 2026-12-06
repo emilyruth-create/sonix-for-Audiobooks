@@ -36,7 +36,7 @@ jobs:
       # The MIPS toolchain and libraries take a long time the first time;
       # after that they come from the cache.
       - name: Restore toolchain cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             sonix-player/rockbox-toolchain
@@ -50,6 +50,17 @@ jobs:
         run: |
           make target -j"$(nproc)"
           make strip-target
+
+      # Saved right after the build so a later failure does not lose it.
+      - name: Save toolchain cache
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            sonix-player/rockbox-toolchain
+            sonix-player/freetype-target
+            sonix-player/audio-target
+            sonix-player/lvgl
+          key: r1-toolchain-${{ hashFiles('sonix-player/Makefile') }}
 
       - name: Show toolchain error logs (only if the build failed)
         if: failure()
