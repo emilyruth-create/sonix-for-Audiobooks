@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential git pkg-config wget curl texinfo bison flex \
-            automake autoconf libtool libtool-bin gettext libgmp-dev libmpfr-dev libmpc-dev zlib1g-dev xz-utils bzip2 patch gawk unzip rsync cmake \
+            automake autoconf libtool libtool-bin gettext gtk-doc-tools libglib2.0-dev libglib2.0-dev-bin libgmp-dev libmpfr-dev libmpc-dev zlib1g-dev xz-utils bzip2 patch gawk unzip rsync cmake \
             libsdl2-dev libfreetype-dev libopusfile-dev libwavpack-dev libasound2-dev libwebp-dev \
             p7zip-full squashfs-tools genisoimage python3-pil
 
@@ -50,6 +50,13 @@ jobs:
         run: |
           make target -j"$(nproc)"
           make strip-target
+
+      - name: Show toolchain error logs (only if the build failed)
+        if: failure()
+        run: |
+          for f in sonix-player/tmp/rbdev-build/*.log; do
+            [ -f "$f" ] && { echo "=== $f ==="; tail -n 40 "$f"; }
+          done | tail -n 120
 
       - name: Get the stock firmware
         env:
