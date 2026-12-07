@@ -14,6 +14,10 @@ on:
         description: "Direct download link to HiBy's stock R1 firmware (.upt). Leave empty to use the 'stock-firmware' release."
         required: false
         default: ""
+      build_unmodified:
+        description: "Test build: use the ORIGINAL Sonix code with none of the audiobook changes. Type yes to enable."
+        required: false
+        default: "no"
 
 permissions:
   contents: read
@@ -24,6 +28,16 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Use the original Sonix code (test build only)
+        if: ${{ inputs.build_unmodified == 'yes' }}
+        run: |
+          git rm -rq sonix-player sonix-packer
+          git checkout 1d44832 -- sonix-player sonix-packer
+          git status --short | head -5
+          echo "Building the UNMODIFIED Sonix code."
 
       - name: Install build tools
         run: |
@@ -92,6 +106,7 @@ jobs:
             mv "$UPT" r1_original.upt
           fi
           ls -la r1_original.upt
+          md5sum r1_original.upt
           # A web page saved by mistake instead of the firmware is small and starts with "<"
           if [ "$(stat -c %s r1_original.upt)" -lt 10000000 ]; then
             echo "::error::The stock firmware download is too small. Use a direct download link, or attach the file to the stock-firmware release."
