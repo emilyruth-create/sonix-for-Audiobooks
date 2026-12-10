@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112"><defs>
+<linearGradient id="dusk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8FD3FF"/><stop offset="0.55" stop-color="#A88BFF"/><stop offset="1" stop-color="#FF8AD8"/></linearGradient>
+<linearGradient id="dawn" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE9A8"/><stop offset="0.5" stop-color="#FFB98A"/><stop offset="1" stop-color="#FF86C8"/></linearGradient>
+<linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7FE7FF"/><stop offset="1" stop-color="#5B7CFF"/></linearGradient>
+<linearGradient id="night" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3A3F9E"/><stop offset="1" stop-color="#1E2363"/></linearGradient>
+<radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#FFE9A8" stop-opacity="0.9"/><stop offset="1" stop-color="#FFE9A8" stop-opacity="0"/></radialGradient>
+</defs><circle cx="56" cy="40" r="26" fill="url(#glow)" opacity="0.7"/><path d="M12 44 Q34 34 56 46 L56 98 Q34 88 12 96Z" fill="url(#sea)"/><path d="M100 44 Q78 34 56 46 L56 98 Q78 88 100 96Z" fill="url(#dusk)"/><polygon points="56.0,13.0 59.8,20.7 68.4,22.0 62.2,28.0 63.6,36.5 56.0,32.5 48.4,36.5 49.8,28.0 43.6,22.0 52.2,20.7" fill="url(#dawn)" stroke="url(#dawn)" stroke-width="4.5" stroke-linejoin="round"/><path d="M88,7 Q89.96,12.04 95,14 Q89.96,15.96 88,21 Q86.04,15.96 81,14 Q86.04,12.04 88,7Z" fill="#FFF4C9"/><path d="M22,16 Q23.68,20.32 28,22 Q23.68,23.68 22,28 Q20.32,23.68 16,22 Q20.32,20.32 22,16Z" fill="#BFE8FF"/></svg>
