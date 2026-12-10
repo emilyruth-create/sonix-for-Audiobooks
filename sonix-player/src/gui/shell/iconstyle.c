@@ -1,6 +1,8 @@
 #include "iconstyle.h"
 
 #include "src/gui/shell/celestial_icons.h"
+#include "src/gui/shell/iconset_flat.h"
+#include "src/gui/shell/iconset_line.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/theme.h"
 #include "src/system/core/config.h"
@@ -30,6 +32,10 @@ static const icon_pack_t PACKS[] = {
 	  [ICON_SLOT_LIBRARY] = &icon_cel_library, [ICON_SLOT_CONTINUE] = &icon_cel_continue, [ICON_SLOT_SERIES] = &icon_cel_series,
 	  [ICON_SLOT_AUTHORS] = &icon_cel_authors, [ICON_SLOT_GENRES] = &icon_cel_genres, [ICON_SLOT_FINISHED] = &icon_cel_finished,
 	  [ICON_SLOT_VIEW_GRID] = &icon_cel_view_grid, [ICON_SLOT_VIEW_LIST] = &icon_cel_view_list}},
+	{"Line",
+	 {[ICON_SLOT_BOOKS] = &icon_line_books, [ICON_SLOT_MORE] = &icon_line_more, [ICON_SLOT_SETTINGS] = &icon_line_settings, [ICON_SLOT_LIBRARY] = &icon_line_library, [ICON_SLOT_CONTINUE] = &icon_line_continue, [ICON_SLOT_SERIES] = &icon_line_series, [ICON_SLOT_AUTHORS] = &icon_line_authors, [ICON_SLOT_GENRES] = &icon_line_genres, [ICON_SLOT_FINISHED] = &icon_line_finished, [ICON_SLOT_VIEW_GRID] = &icon_line_view_grid, [ICON_SLOT_VIEW_LIST] = &icon_line_view_list}},
+	{"Flat",
+	 {[ICON_SLOT_BOOKS] = &icon_flat_books, [ICON_SLOT_MORE] = &icon_flat_more, [ICON_SLOT_SETTINGS] = &icon_flat_settings, [ICON_SLOT_LIBRARY] = &icon_flat_library, [ICON_SLOT_CONTINUE] = &icon_flat_continue, [ICON_SLOT_SERIES] = &icon_flat_series, [ICON_SLOT_AUTHORS] = &icon_flat_authors, [ICON_SLOT_GENRES] = &icon_flat_genres, [ICON_SLOT_FINISHED] = &icon_flat_finished, [ICON_SLOT_VIEW_GRID] = &icon_flat_view_grid, [ICON_SLOT_VIEW_LIST] = &icon_flat_view_list}},
 	{"Classic",
 	 {[ICON_SLOT_BOOKS] = &icon_menu_audiobooks, [ICON_SLOT_MORE] = &icon_menu_more, [ICON_SLOT_SETTINGS] = &icon_menu_settings,
 	  [ICON_SLOT_LIBRARY] = &icon_menu_audiobook_library, [ICON_SLOT_CONTINUE] = &icon_menu_audiobook_continue, [ICON_SLOT_SERIES] = &icon_menu_audiobook_series,
