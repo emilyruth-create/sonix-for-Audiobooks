@@ -17,6 +17,8 @@
 #include "src/gui/bluetooth/airpodspage.h"
 #include "src/gui/settings/appearance.h"
 #include "src/gui/settings/menustylepage.h"
+#include "src/gui/settings/iconstylepage.h"
+#include "src/gui/shell/iconstyle.h"
 #include "src/gui/settings/playerstylepage.h"
 #include "src/gui/bluetooth/btaudio.h"
 #include "src/gui/bluetooth/btsettings.h"
@@ -607,6 +609,7 @@ void gui_init(gui_config_t *cfg) {
 	appearance_screen = lv_obj_create(NULL);
 	playerstylepage_screen = lv_obj_create(NULL);
 	menustylepage_screen = lv_obj_create(NULL);
+	iconstylepage_screen = lv_obj_create(NULL);
 	language_screen = lv_obj_create(NULL);
 	medialist_screen = lv_obj_create(NULL);
 	medialist_tracks_screen = lv_obj_create(NULL);
@@ -722,6 +725,8 @@ void gui_init(gui_config_t *cfg) {
 	fontpage_init(cfg); // before appearance: its row carries the screen
 	playerstylepage_init(cfg);
 	menustylepage_init(cfg);
+	iconstyle_init();
+	iconstylepage_init(cfg); // before appearance: its row carries the screen
 	appearance_init(cfg);
 	language_init(cfg);
 	libraryscan_init(cfg);
@@ -764,7 +769,7 @@ void gui_init(gui_config_t *cfg) {
 	lv_obj_t *const back_swipe_screens[] = {
 		main_menu_screen, music_screen,			browser_screen,	  settings_screen,
 		devoptions_screen, processespage_screen, musicsettings_screen, powersettings_screen, appearance_screen,
-		playerstylepage_screen, menustylepage_screen,
+		playerstylepage_screen, menustylepage_screen, iconstylepage_screen,
 		language_screen,
 		medialist_screen,  medialist_tracks_screen, medialist_albums_screen, audiobooks_screen, audiobooksettings_screen,
 		queue_screen,	  chapters_screen,		 details_screen,   audiobookcontrols_screen,

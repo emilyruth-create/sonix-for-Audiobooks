@@ -121,12 +121,18 @@ typedef enum {
 	AUDIOBOOK_NAMES_GENRES,
 } audiobook_names_t;
 
-// Streams the authors or the series, one callback each with the name and how
-// many books carry it. By name, or with `by_added` by the newest book of each,
-// oldest first; `desc` reverses either. Authors include "" for the books with
-// none, always last. Returns how many were delivered.
+typedef enum {
+	AUDIOBOOK_NAMES_BY_NAME,
+	AUDIOBOOK_NAMES_BY_ADDED, // the newest book of each name, oldest first
+	AUDIOBOOK_NAMES_BY_COUNT, // how many books carry the name, fewest first
+} audiobook_names_order_t;
+
+// Streams the authors, series or genres, one callback each with the name and
+// how many books carry it. A book tagged with several authors or genres counts
+// under each of them. `desc` reverses the order. Authors and genres include ""
+// for the books with none, always last. Returns how many were delivered.
 typedef bool (*audiobook_name_cb)(const char *name, int books, void *user);
-int audiobookdb_names_for_each(audiobook_names_t kind, bool by_added, bool desc, audiobook_name_cb cb, void *user);
+int audiobookdb_names_for_each(audiobook_names_t kind, audiobook_names_order_t order, bool desc, audiobook_name_cb cb, void *user);
 
 // ---------------------------------------------------------------------------
 // The parts of a folder book
@@ -153,6 +159,14 @@ void audiobookdb_touch(const char *path);
 // shows: the listing joins the two.
 void audiobookdb_mark_finished(const char *path);
 bool audiobookdb_is_finished(const char *path);
+
+// Takes a book back off the finished list (a misclick, or a book to read
+// again). Its place in the book is not touched.
+void audiobookdb_unfinish(const char *path);
+
+// Takes a book off the Continue list by forgetting where it was left: it is
+// back at its beginning, as if never started. The files are not touched.
+void audiobookdb_forget_progress(const char *path);
 
 // ---------------------------------------------------------------------------
 // Where the listener got to

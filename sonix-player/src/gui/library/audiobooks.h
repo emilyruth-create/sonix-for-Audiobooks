@@ -24,6 +24,11 @@ void audiobooks_init(gui_config_t *cfg);
 // Continue card.
 void audiobooks_resume(const char *book);
 
+// The file whose artwork stands for `book`: the book itself, or for a book that
+// is a folder of chapters the first chapter. `first` is scratch space of at
+// least 512 bytes the answer may point into.
+const char *audiobooks_cover_source(const char *book, char *first, size_t size);
+
 void audiobooks_play_at(const char *book, const char *file, double seconds);
 
 #endif /* AUDIOBOOKS_H */

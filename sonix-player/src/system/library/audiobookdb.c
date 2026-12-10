@@ -99,6 +99,103 @@ static bool exec(const char *sql) {
 	return true;
 }
 
+
+// ---------------------------------------------------------------------------
+// Several names in one tag
+// ---------------------------------------------------------------------------
+
+// A book is tagged "Action & Adventure, Classics, Drama" or "A; B". Browsing by
+// one of those should find the book under each, so the tag is cut into its
+// names here, the same way for the list of names and for the books of a name.
+// Genres are separated by ; , / | -- authors by ; / | & and "and", but not by
+// commas, since "Sanderson, Brandon" is one person.
+#define TAG_NAME_MAX 128
+
+typedef enum { TAG_GENRE = 0, TAG_AUTHOR = 1 } tag_kind_t;
+
+static bool tag_is_sep(char c, tag_kind_t kind) {
+	return c == ';' || c == '/' || c == '|' || c == '\n' || (kind == TAG_GENRE && c == ',');
+}
+
+// Cuts `raw` into at most `max` names (trimmed, none empty, none repeated).
+// A tag with no names at all gives none.
+static int tag_split(const char *raw, tag_kind_t kind, char names[][TAG_NAME_MAX], int max) {
+	int count = 0;
+	if (!raw) {
+		return 0;
+	}
+	const char *p = raw;
+	while (*p && count < max) {
+		char token[TAG_NAME_MAX];
+		size_t n = 0;
+		while (*p) {
+			if (tag_is_sep(*p, kind)) {
+				p++;
+				break;
+			}
+			if (kind == TAG_AUTHOR && n > 0) {
+				if (strncmp(p, " & ", 3) == 0) {
+					p += 3;
+					break;
+				}
+				if (strncasecmp(p, " and ", 5) == 0) {
+					p += 5;
+					break;
+				}
+			}
+			if (n < sizeof(token) - 1) {
+				token[n++] = *p;
+			}
+			p++;
+		}
+		token[n] = '\0';
+		char *start = token;
+		while (*start == ' ' || *start == '\t') {
+			start++;
+		}
+		size_t len = strlen(start);
+		while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t' || start[len - 1] == '\r')) {
+			start[--len] = '\0';
+		}
+		if (!len) {
+			continue;
+		}
+		bool seen = false;
+		for (int i = 0; i < count; i++) {
+			if (strcasecmp(names[i], start) == 0) {
+				seen = true;
+				break;
+			}
+		}
+		if (!seen) {
+			snprintf(names[count++], TAG_NAME_MAX, "%s", start);
+		}
+	}
+	return count;
+}
+
+// tagmatch(tag, name, kind): 1 when `name` is one of the names in `tag`. An
+// empty `name` asks for the books with no name at all.
+static void tagmatch_fn(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+	(void)argc;
+	const char *raw = (const char *)sqlite3_value_text(argv[0]);
+	const char *want = (const char *)sqlite3_value_text(argv[1]);
+	tag_kind_t kind = sqlite3_value_int(argv[2]) ? TAG_AUTHOR : TAG_GENRE;
+	char names[16][TAG_NAME_MAX];
+	int count = tag_split(raw, kind, names, 16);
+	if (!want || !want[0]) {
+		sqlite3_result_int(ctx, count == 0);
+		return;
+	}
+	for (int i = 0; i < count; i++) {
+		if (strcasecmp(names[i], want) == 0) {
+			sqlite3_result_int(ctx, 1);
+			return;
+		}
+	}
+	sqlite3_result_int(ctx, 0);
+}
+
 static int user_version(void) {
 	int version = 0;
 	sqlite3_stmt *stmt = NULL;
@@ -127,6 +224,7 @@ bool audiobookdb_open(const char *db_path) {
 	}
 
 	sqlite3_create_collation(db, "listorder", SQLITE_UTF8, NULL, library_collate_listorder);
+	sqlite3_create_function(db, "tagmatch", 3, SQLITE_UTF8, NULL, tagmatch_fn, NULL, NULL);
 
 	// Same journal choices as the music library: a slow card that may be
 	// pulled at any moment.
@@ -336,11 +434,11 @@ audiobookdb_index_t *audiobookdb_index_open(audiobook_list_t kind, const char *v
 		break;
 	case AUDIOBOOK_LIST_AUTHOR:
 		order_clause(orderby, sizeof(orderby), order, desc, "t.added");
-		snprintf(sql, sizeof(sql), "SELECT t.rowid FROM AUDIOBOOK_TABLE t WHERE t.author = ?1 COLLATE NOCASE ORDER BY %s", orderby);
+		snprintf(sql, sizeof(sql), "SELECT t.rowid FROM AUDIOBOOK_TABLE t WHERE tagmatch(t.author, ?1, 1) ORDER BY %s", orderby);
 		break;
 	case AUDIOBOOK_LIST_GENRE:
 		order_clause(orderby, sizeof(orderby), order, desc, "t.added");
-		snprintf(sql, sizeof(sql), "SELECT t.rowid FROM AUDIOBOOK_TABLE t WHERE t.genre = ?1 COLLATE NOCASE ORDER BY %s", orderby);
+		snprintf(sql, sizeof(sql), "SELECT t.rowid FROM AUDIOBOOK_TABLE t WHERE tagmatch(t.genre, ?1, 0) ORDER BY %s", orderby);
 		break;
 	case AUDIOBOOK_LIST_SERIES:
 		order_clause(orderby, sizeof(orderby), order, desc, "t.added");
@@ -455,37 +553,143 @@ int audiobookdb_index_window(const audiobookdb_index_t *ix, int offset, int coun
 // Authors and series
 // ---------------------------------------------------------------------------
 
-int audiobookdb_names_for_each(audiobook_names_t kind, bool by_added, bool desc, audiobook_name_cb cb, void *user) {
+typedef struct {
+	char name[TAG_NAME_MAX];
+	int books;
+	long added; // the newest book's
+} name_tally_t;
+
+typedef struct {
+	bool by_added;
+	bool by_count;
+	bool desc;
+} name_order_t;
+
+static name_order_t tally_order;
+
+static int tally_cmp(const void *pa, const void *pb) {
+	const name_tally_t *a = pa, *b = pb;
+	// The books with no name are one group, and it goes last.
+	if ((a->name[0] == '\0') != (b->name[0] == '\0')) {
+		return a->name[0] == '\0' ? 1 : -1;
+	}
+	int c = 0;
+	if (tally_order.by_count) {
+		c = a->books - b->books;
+	} else if (tally_order.by_added) {
+		c = a->added < b->added ? -1 : a->added > b->added ? 1 : 0;
+	}
+	if (c != 0) {
+		return tally_order.desc ? -c : c;
+	}
+	c = library_collate_listorder(NULL, (int)strlen(a->name), a->name, (int)strlen(b->name), b->name);
+	// Equal counts or dates fall back to the names, A to Z, whichever way round.
+	return (tally_order.by_count || tally_order.by_added) ? c : (tally_order.desc ? -c : c);
+}
+
+int audiobookdb_names_for_each(audiobook_names_t kind, audiobook_names_order_t order, bool desc, audiobook_name_cb cb, void *user) {
 	if (!cb) {
 		return 0;
 	}
-	const char *column = kind == AUDIOBOOK_NAMES_SERIES ? "series" : kind == AUDIOBOOK_NAMES_GENRES ? "genre" : "author";
-	const char *where = kind == AUDIOBOOK_NAMES_SERIES ? "WHERE series != ''" : "";
-	const char *dir = desc ? "DESC" : "ASC";
-	char orderby[128];
-	if (by_added) {
-		snprintf(orderby, sizeof(orderby), "MAX(added) %s, %s COLLATE listorder", dir, column);
-	} else {
-		snprintf(orderby, sizeof(orderby), "%s COLLATE listorder %s", column, dir);
+	bool by_added = order == AUDIOBOOK_NAMES_BY_ADDED;
+	bool by_count = order == AUDIOBOOK_NAMES_BY_COUNT;
+	int delivered = 0;
+
+	if (kind == AUDIOBOOK_NAMES_SERIES) {
+		const char *dir = desc ? "DESC" : "ASC";
+		char orderby[128];
+		if (by_count) {
+			snprintf(orderby, sizeof(orderby), "COUNT(*) %s, series COLLATE listorder", dir);
+		} else if (by_added) {
+			snprintf(orderby, sizeof(orderby), "MAX(added) %s, series COLLATE listorder", dir);
+		} else {
+			snprintf(orderby, sizeof(orderby), "series COLLATE listorder %s", dir);
+		}
+		char sql[400];
+		snprintf(sql, sizeof(sql), "SELECT series, COUNT(*) FROM AUDIOBOOK_TABLE WHERE series != '' GROUP BY series COLLATE NOCASE ORDER BY series = '', %s", orderby);
+		pthread_mutex_lock(&db_lock);
+		sqlite3_stmt *stmt = NULL;
+		if (db && sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+			while (sqlite3_step(stmt) == SQLITE_ROW) {
+				const char *name = (const char *)sqlite3_column_text(stmt, 0);
+				if (!cb(name ? name : "", sqlite3_column_int(stmt, 1), user)) {
+					break;
+				}
+				delivered++;
+			}
+			sqlite3_finalize(stmt);
+		}
+		pthread_mutex_unlock(&db_lock);
+		return delivered;
 	}
-	// The books with no author are one group, and it goes last.
-	char sql[400];
-	snprintf(sql, sizeof(sql), "SELECT %s, COUNT(*) FROM AUDIOBOOK_TABLE %s GROUP BY %s COLLATE NOCASE ORDER BY %s = '', %s", column, where, column, column, orderby);
+
+	// Authors and genres: a tag can carry several names, and a book counts
+	// under each of them. Read the distinct tags, cut them, add them up.
+	tag_kind_t tag = kind == AUDIOBOOK_NAMES_GENRES ? TAG_GENRE : TAG_AUTHOR;
+	const char *column = tag == TAG_GENRE ? "genre" : "author";
+	char sql[200];
+	snprintf(sql, sizeof(sql), "SELECT %s, COUNT(*), MAX(added) FROM AUDIOBOOK_TABLE GROUP BY %s", column, column);
+
+	name_tally_t *tally = NULL;
+	int used = 0, cap = 0;
 
 	pthread_mutex_lock(&db_lock);
-	int delivered = 0;
 	sqlite3_stmt *stmt = NULL;
 	if (db && sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
 		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			const char *name = (const char *)sqlite3_column_text(stmt, 0);
-			if (!cb(name ? name : "", sqlite3_column_int(stmt, 1), user)) {
-				break;
+			const char *raw = (const char *)sqlite3_column_text(stmt, 0);
+			int books = sqlite3_column_int(stmt, 1);
+			long added = (long)sqlite3_column_int64(stmt, 2);
+			char names[16][TAG_NAME_MAX];
+			int n = tag_split(raw, tag, names, 16);
+			if (n == 0) {
+				snprintf(names[0], TAG_NAME_MAX, "%s", "");
+				n = 1;
 			}
-			delivered++;
+			for (int i = 0; i < n; i++) {
+				int at = -1;
+				for (int j = 0; j < used; j++) {
+					if (strcasecmp(tally[j].name, names[i]) == 0) {
+						at = j;
+						break;
+					}
+				}
+				if (at < 0) {
+					if (used == cap) {
+						int bigger = cap ? cap * 2 : 128;
+						name_tally_t *grown = realloc(tally, (size_t)bigger * sizeof(*tally));
+						if (!grown) {
+							continue;
+						}
+						tally = grown;
+						cap = bigger;
+					}
+					at = used++;
+					snprintf(tally[at].name, TAG_NAME_MAX, "%s", names[i]);
+					tally[at].books = 0;
+					tally[at].added = 0;
+				}
+				tally[at].books += books;
+				if (added > tally[at].added) {
+					tally[at].added = added;
+				}
+			}
 		}
 		sqlite3_finalize(stmt);
 	}
 	pthread_mutex_unlock(&db_lock);
+
+	tally_order = (name_order_t){by_added, by_count, desc};
+	if (used > 1) {
+		qsort(tally, (size_t)used, sizeof(*tally), tally_cmp);
+	}
+	for (int i = 0; i < used; i++) {
+		if (!cb(tally[i].name, tally[i].books, user)) {
+			break;
+		}
+		delivered++;
+	}
+	free(tally);
 	return delivered;
 }
 
@@ -791,6 +995,36 @@ bool audiobookdb_is_finished(const char *path) {
 	}
 	pthread_mutex_unlock(&db_lock);
 	return hit;
+}
+
+void audiobookdb_unfinish(const char *path) {
+	if (!path || !path[0]) {
+		return;
+	}
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "DELETE FROM AUDIOBOOK_FINISHED WHERE path=?", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT);
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+	}
+	bump_generation();
+	pthread_mutex_unlock(&db_lock);
+}
+
+void audiobookdb_forget_progress(const char *path) {
+	if (!path || !path[0]) {
+		return;
+	}
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "UPDATE AUDIOBOOK_TABLE SET resume_file=NULL, resume_pos=0, last_played=0 WHERE path=?", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT);
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+	}
+	bump_generation();
+	pthread_mutex_unlock(&db_lock);
 }
 
 void audiobookdb_touch(const char *path) {

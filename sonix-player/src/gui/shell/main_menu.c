@@ -10,6 +10,7 @@
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/settings/settings.h"
 #include "src/gui/shell/celestial_icons.h"
+#include "src/gui/shell/iconstyle.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/morepage.h"
 #include "src/gui/shell/switcher.h"
@@ -32,7 +33,6 @@ lv_obj_t *main_menu_screen;
 #define GAP 14
 #define BAR_HEIGHT 96
 #define SMALL_HEIGHT 112
-#define CARD_COVER 168
 #define REFRESH_MS 2000
 #define COVER_POLL_MS 150
 
@@ -41,6 +41,7 @@ static gui_config_t *home_cfg;
 static lv_obj_t *card;
 static lv_obj_t *card_cover;
 static lv_obj_t *card_cover_glyph;
+static int cover_px; // the side of the square the artwork is drawn in
 static lv_obj_t *card_kicker;
 static lv_obj_t *card_title;
 static lv_obj_t *card_author;
@@ -147,7 +148,8 @@ static void card_refresh(void) {
 	if (strcmp(book, shown_book) != 0) {
 		drop_cover();
 		snprintf(shown_book, sizeof(shown_book), "%s", book);
-		coverloader_request(COVERLOADER_HOME_CARD, book, CARD_COVER);
+		char first[512];
+		coverloader_request(COVERLOADER_HOME_CARD, audiobooks_cover_source(book, first, sizeof(first)), cover_px);
 		cover_waiting = true;
 		lv_timer_resume(cover_timer);
 	}
@@ -253,6 +255,7 @@ static lv_obj_t *small_button(lv_obj_t *parent, const lv_image_dsc_t *icon, cons
 	lv_obj_set_style_pad_row(button, 6, 0);
 	lv_obj_t *image = lv_image_create(button);
 	lv_image_set_src(image, icon);
+	iconstyle_apply(image);
 	lv_obj_t *label = text(button, &font_ui_22, 0);
 	lv_label_set_text(label, tr(label_key));
 	lv_obj_add_event_cb(button, switch_screen_cb, LV_EVENT_CLICKED, *target);
@@ -278,33 +281,65 @@ static void build(gui_config_t *cfg) {
 	lv_obj_set_style_pad_all(card, 20, 0);
 	lv_obj_add_event_cb(card, card_clicked_cb, LV_EVENT_CLICKED, NULL);
 
+	// From the top: the cover filling whatever is left, then the title and author, then the time left and the bar and play button that sit
+	// at the very bottom.
+	int content_w = inner - 40;
+	int content_h = card_h - 40;
+	int play_size = 84;
+	int title_lh = lv_font_get_line_height(&font_ui_28);
+	int author_lh = lv_font_get_line_height(&font_ui_22);
+	int info_h = 2 * title_lh + author_lh + 4;
+	int bottom_h = play_size + 14;
+	int cover_top = 0;
+	int cover_h = content_h - cover_top - info_h - bottom_h - 12;
+	if (cover_h < 120) {
+		cover_h = 120;
+	}
+	cover_px = cover_h < content_w ? cover_h : content_w;
+
 	lv_obj_t *frame = lv_obj_create(card);
 	lv_obj_remove_style_all(frame);
-	lv_obj_set_size(frame, CARD_COVER, CARD_COVER);
-	lv_obj_align(frame, LV_ALIGN_TOP_LEFT, 0, 0);
+	lv_obj_set_size(frame, content_w, cover_h);
+	lv_obj_align(frame, LV_ALIGN_TOP_LEFT, 0, cover_top);
 	lv_obj_set_style_radius(frame, 18, 0);
 	lv_obj_set_style_clip_corner(frame, true, 0);
 	lv_obj_add_style(frame, &theme_style_panel, 0);
 	lv_obj_set_clickable(frame, false);
 	card_cover_glyph = lv_image_create(frame);
 	lv_image_set_src(card_cover_glyph, &icon_cel_books);
+	iconstyle_apply(card_cover_glyph);
 	lv_obj_center(card_cover_glyph);
 	card_cover = lv_image_create(frame);
-	lv_obj_set_size(card_cover, CARD_COVER, CARD_COVER);
+	lv_obj_set_size(card_cover, cover_px, cover_px);
 	lv_image_set_inner_align(card_cover, LV_IMAGE_ALIGN_CENTER);
 	lv_obj_center(card_cover);
 
+	// "Continue listening", as a small tag on the corner of the cover so the
+	// cover can have the whole top of the card.
 	card_kicker = text(card, &font_ui_20, 0);
-	lv_obj_align(card_kicker, LV_ALIGN_TOP_LEFT, CARD_COVER + 18, 6);
-	card_title = text(card, &font_ui_28, 0);
-	lv_obj_set_width(card_title, inner - 40 - CARD_COVER - 18);
+	lv_obj_add_style(card_kicker, &theme_style_panel, 0);
+	lv_obj_set_style_radius(card_kicker, 12, 0);
+	lv_obj_set_style_pad_hor(card_kicker, 12, 0);
+	lv_obj_set_style_pad_ver(card_kicker, 4, 0);
+	lv_obj_align(card_kicker, LV_ALIGN_TOP_LEFT, 10, 10);
+
+	// Title over author, bottom-anchored just above the bar and play button.
+	lv_obj_t *info = lv_obj_create(card);
+	lv_obj_remove_style_all(info);
+	lv_obj_set_size(info, content_w, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(info, 2, 0);
+	lv_obj_set_scrollable(info, false);
+	lv_obj_set_clickable(info, false);
+	lv_obj_align(info, LV_ALIGN_BOTTOM_LEFT, 0, -bottom_h);
+	card_title = text(info, &font_ui_28, 0);
+	lv_obj_set_width(card_title, content_w);
 	lv_label_set_long_mode(card_title, LV_LABEL_LONG_DOT);
-	lv_obj_set_style_max_height(card_title, 3 * lv_font_get_line_height(&font_ui_28), 0);
-	lv_obj_align_to(card_title, card_kicker, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 8);
-	card_author = text(card, &font_ui_22, 1);
-	lv_obj_set_width(card_author, inner - 40 - CARD_COVER - 18);
+	lv_obj_set_style_max_height(card_title, 2 * title_lh, 0);
+	card_author = text(info, &font_ui_22, 1);
+	lv_obj_set_width(card_author, content_w);
 	lv_label_set_long_mode(card_author, LV_LABEL_LONG_DOT);
-	lv_obj_align(card_author, LV_ALIGN_TOP_LEFT, CARD_COVER + 18, CARD_COVER - lv_font_get_line_height(&font_ui_22));
+	lv_obj_set_style_max_height(card_author, author_lh, 0);
 
 	// Time left in the whole book, over a thin glowing bar.
 	card_left = text(card, &font_ui_32, 0);
@@ -351,6 +386,7 @@ static void build(gui_config_t *cfg) {
 	lv_obj_add_event_cb(bar, switch_screen_cb, LV_EVENT_CLICKED, audiobooks_screen);
 	lv_obj_t *bar_icon = lv_image_create(bar);
 	lv_image_set_src(bar_icon, &icon_cel_books);
+	iconstyle_apply(bar_icon);
 	lv_obj_t *bar_label = text(bar, &font_ui_28, 0);
 	lv_label_set_text(bar_label, tr("home_my_books"));
 	lv_obj_set_flex_grow(bar_label, 1);

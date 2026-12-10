@@ -69,6 +69,7 @@ typedef enum {
 	SORT_AUTHOR,
 	SORT_LONG,
 	SORT_SHORT,
+	SORT_POPULAR,
 } sort_choice_t;
 
 #define SORT_CHOICES_MAX 8
@@ -86,14 +87,14 @@ static const list_sorts_t LIST_SORTS[LIST_COUNT] = {
 	[LIST_FINISHED] = {"sort_finished", SORT_NEW, 5, {SORT_AZ, SORT_ZA, SORT_AUTHOR, SORT_NEW, SORT_OLD}},
 	[LIST_AUTHOR_BOOKS] = {"sort_author_books", SORT_AZ, 6, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD, SORT_LONG, SORT_SHORT}},
 	[LIST_SERIES_BOOKS] = {"sort_series_books", SORT_SERIES, 5, {SORT_SERIES, SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}},
-	[LIST_AUTHORS] = {"sort_authors", SORT_AZ, 4, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}},
+	[LIST_AUTHORS] = {"sort_authors", SORT_AZ, 5, {SORT_AZ, SORT_ZA, SORT_POPULAR, SORT_NEW, SORT_OLD}},
 	[LIST_SERIES] = {"sort_series", SORT_AZ, 4, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}},
 	[LIST_GENRE_BOOKS] = {"sort_genre_books", SORT_AUTHOR, 7, {SORT_AZ, SORT_ZA, SORT_AUTHOR, SORT_NEW, SORT_OLD, SORT_LONG, SORT_SHORT}},
-	[LIST_GENRES] = {"sort_genres", SORT_AZ, 4, {SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}},
+	[LIST_GENRES] = {"sort_genres", SORT_POPULAR, 5, {SORT_POPULAR, SORT_AZ, SORT_ZA, SORT_NEW, SORT_OLD}},
 };
 
 static const char *const SORT_LABELS[] = {
-	[SORT_AZ] = "medialist_sort_name_az", [SORT_ZA] = "medialist_sort_name_za", [SORT_NEW] = "medialist_sort_added_new", [SORT_OLD] = "medialist_sort_added_old", [SORT_PLAYED] = "audiobook_sort_played", [SORT_SERIES] = "audiobook_sort_series", [SORT_AUTHOR] = "audiobook_sort_author", [SORT_LONG] = "audiobook_sort_longest", [SORT_SHORT] = "audiobook_sort_shortest",
+	[SORT_AZ] = "medialist_sort_name_az", [SORT_ZA] = "medialist_sort_name_za", [SORT_NEW] = "medialist_sort_added_new", [SORT_OLD] = "medialist_sort_added_old", [SORT_PLAYED] = "audiobook_sort_played", [SORT_SERIES] = "audiobook_sort_series", [SORT_AUTHOR] = "audiobook_sort_author", [SORT_LONG] = "audiobook_sort_longest", [SORT_SHORT] = "audiobook_sort_shortest", [SORT_POPULAR] = "audiobook_sort_popular",
 };
 
 static sort_choice_t list_sort(list_id_t list) {
@@ -122,6 +123,7 @@ static const lv_image_dsc_t *sort_icon(sort_choice_t choice) {
 		return &icon_sort_series;
 	case SORT_LONG:
 	case SORT_SHORT:
+	case SORT_POPULAR:
 		return &icon_sort_played;
 	default:
 		return &icon_sort_az;
@@ -478,7 +480,7 @@ static bool first_part_cb(const char *path, const char *title, void *user) {
 
 // Where a book's cover is looked for: its own file, or the first file of a
 // folder book -- the picture inside it, else the cover image beside it.
-static const char *cover_source(const char *book, char *first, size_t size) {
+const char *audiobooks_cover_source(const char *book, char *first, size_t size) {
 	if (size < 512 || !audiobookdb_is_folder_book(book)) {
 		return book;
 	}
@@ -506,7 +508,7 @@ static void thumbs_update(void) {
 
 		if (!row->thumb_requested) {
 			char first[512];
-			coverloader_request(row_slot(row), cover_source(source, first, sizeof(first)), thumb_size());
+			coverloader_request(row_slot(row), audiobooks_cover_source(source, first, sizeof(first)), thumb_size());
 			row->thumb_requested = true;
 		}
 
@@ -817,14 +819,43 @@ static bool row_book(lv_obj_t *button, char *book, size_t size) {
 	return true;
 }
 
-// Press and hold a book for its description; a tap plays it.
+// The book a press-and-hold menu is about, while the menu is open.
+static char held_book[512];
+
+static void held_details(void *user) {
+	(void)user;
+	audiobookextras_open_summary(held_book);
+}
+
+// Takes the book off the list the page is showing -- Continue or Finished --
+// for the misclick that put it there. The book and its files stay.
+static void held_remove(void *user) {
+	(void)user;
+	if (books_list == LIST_FINISHED) {
+		audiobookdb_unfinish(held_book);
+	} else {
+		audiobookdb_forget_progress(held_book);
+	}
+	reload_books();
+}
+
+// Press and hold a book: its description, and on the Continue and Finished
+// lists also a way to take it off the list. A tap plays it.
 static void book_held_cb(lv_event_t *e) {
 	if (player_sheet_drag_active() || switcher_back_drag_active()) {
 		return;
 	}
-	char book[512];
-	if (row_book(lv_event_get_current_target(e), book, sizeof(book))) {
-		audiobookextras_open_summary(book);
+	if (!row_book(lv_event_get_current_target(e), held_book, sizeof(held_book))) {
+		return;
+	}
+	if (books_list == LIST_CONTINUE || books_list == LIST_FINISHED) {
+		popover_item_t items[2] = {
+			{"audiobook_book_details", held_details, NULL, false},
+			{books_list == LIST_FINISHED ? "audiobook_remove_finished" : "audiobook_remove_continue", held_remove, NULL, false},
+		};
+		popover_show(lv_event_get_current_target(e), items, 2);
+	} else {
+		audiobookextras_open_summary(held_book);
 	}
 }
 
@@ -1165,10 +1196,11 @@ static void reload_names(void) {
 	names_clear();
 
 	sort_choice_t choice = list_sort(names_kind);
-	bool by_added = choice == SORT_NEW || choice == SORT_OLD;
-	bool desc = choice == SORT_ZA || choice == SORT_NEW;
+	audiobook_names_order_t names_order = choice == SORT_NEW || choice == SORT_OLD ? AUDIOBOOK_NAMES_BY_ADDED : choice == SORT_POPULAR ? AUDIOBOOK_NAMES_BY_COUNT
+																																			  : AUDIOBOOK_NAMES_BY_NAME;
+	bool desc = choice == SORT_ZA || choice == SORT_NEW || choice == SORT_POPULAR;
 	audiobook_names_t kind = names_kind == LIST_SERIES ? AUDIOBOOK_NAMES_SERIES : names_kind == LIST_GENRES ? AUDIOBOOK_NAMES_GENRES : AUDIOBOOK_NAMES_AUTHORS;
-	audiobookdb_names_for_each(kind, by_added, desc, names_add_cb, NULL);
+	audiobookdb_names_for_each(kind, names_order, desc, names_add_cb, NULL);
 
 	lv_obj_set_height(names_body, name_count > 0 ? name_count * NAME_ROW_PITCH : 1);
 	lv_obj_scroll_to_y(names_list, 0, LV_ANIM_OFF);
@@ -1578,6 +1610,24 @@ static void build_settings_page(gui_config_t *cfg) {
 	// Said on the row itself: a scan that finds nothing because the books are
 	// somewhere else looks like a scan that is broken.
 	option_note(container, "audiobook_folder_note");
+
+	// What the controls do, for anyone picking the player up for the first time.
+	static const char *const HELP[][2] = {
+		{"audiobook_help_home_title", "audiobook_help_home"},
+		{"audiobook_help_browse_title", "audiobook_help_browse"},
+		{"audiobook_help_sort_title", "audiobook_help_sort"},
+		{"audiobook_help_split_title", "audiobook_help_split"},
+		{"audiobook_help_series_title", "audiobook_help_series"},
+		{"audiobook_help_left_title", "audiobook_help_left"},
+		{"audiobook_help_remove_title", "audiobook_help_remove"},
+		{"audiobook_help_tags_title", "audiobook_help_tags"},
+		{"audiobook_help_icons_title", "audiobook_help_icons"},
+	};
+	settingsrow_heading(container, "audiobook_help");
+	for (size_t i = 0; i < sizeof(HELP) / sizeof(HELP[0]); i++) {
+		settingsrow_heading(container, HELP[i][0]);
+		option_note(container, HELP[i][1]);
+	}
 
 	refresh_settings_page();
 	theme_register_refresh(refresh_settings_page);

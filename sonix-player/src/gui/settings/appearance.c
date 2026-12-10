@@ -10,6 +10,7 @@
 #include "src/gui/settings/bootlogopage.h"
 #include "src/gui/settings/fontpage.h"
 #include "src/gui/settings/menustylepage.h"
+#include "src/gui/settings/iconstylepage.h"
 #include "src/gui/settings/playerstylepage.h"
 #include "src/gui/settings/wallpaperpage.h"
 #include "src/gui/shell/settingsrow.h"
@@ -302,6 +303,7 @@ void appearance_init(gui_config_t *cfg) {
 	// Dedicated sub-pages for Player visuals, Menu & bar visuals, Wallpaper, UI font, and Boot logo.
 	settingsrow_add(container, "Player style", NULL, switch_screen_cb, playerstylepage_screen);
 	settingsrow_add(container, "Menu & bar style", NULL, switch_screen_cb, menustylepage_screen);
+	settingsrow_add(container, "Icons", NULL, switch_screen_cb, iconstylepage_screen);
 	settingsrow_add(container, "Menu wallpaper", NULL, switch_screen_cb, wallpaperpage_screen);
 	settingsrow_add(container, "UI font", &font_value_label, switch_screen_cb, fontpage_screen);
 	settingsrow_add(container, "bootlogo", NULL, switch_screen_cb, bootlogopage_screen);

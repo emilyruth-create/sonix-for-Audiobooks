@@ -10,6 +10,7 @@
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/iconstyle.h"
 #include "src/gui/shell/theme.h"
 #include "src/system/core/lang.h"
 #include "src/system/device/usb.h"
@@ -28,7 +29,8 @@ static void apply_tile_icon_mode(lv_obj_t *icon) {
 		lv_obj_set_style_image_recolor(icon, theme()->text_primary, 0);
 		lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
 	} else {
-		lv_obj_set_style_image_recolor_opa(icon, LV_OPA_TRANSP, 0);
+		// Appearance > Icons: the colour, size and brightness picked there.
+		iconstyle_apply(icon);
 	}
 }
 
