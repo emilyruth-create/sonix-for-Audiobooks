@@ -15,6 +15,7 @@
 
 lv_obj_t *iconstylepage_screen;
 
+static lv_obj_t *pack_pill[8];
 static lv_obj_t *mode_pill[4];
 static lv_obj_t *hue_slider, *hue_val;
 static lv_obj_t *tint_slider, *tint_val;
@@ -24,6 +25,9 @@ static lv_obj_t *bright_slider, *bright_val;
 static void refresh_values(void) {
 	char buf[16];
 	iconstyle_mode_t mode = iconstyle_get_mode();
+	for (int i = 0; i < iconstyle_pack_count() && i < 8; i++) {
+		settingsrow_pill_active(pack_pill[i], iconstyle_get_pack() == i);
+	}
 	for (int i = 0; i < 4; i++) {
 		settingsrow_pill_active(mode_pill[i], (int)mode == i);
 	}
@@ -42,6 +46,14 @@ static void sync_sliders(void) {
 	lv_slider_set_value(tint_slider, iconstyle_get_tint_step(), LV_ANIM_OFF);
 	lv_slider_set_value(size_slider, iconstyle_get_size_step(), LV_ANIM_OFF);
 	lv_slider_set_value(bright_slider, iconstyle_get_bright_step(), LV_ANIM_OFF);
+	refresh_values();
+}
+
+static void pack_cb(lv_event_t *e) {
+	if (switcher_back_drag_active()) {
+		return;
+	}
+	iconstyle_set_pack((int)(intptr_t)lv_event_get_user_data(e));
 	refresh_values();
 }
 
@@ -109,6 +121,13 @@ void iconstylepage_init(gui_config_t *cfg) {
 		lv_obj_t *icon = lv_image_create(samples);
 		lv_image_set_src(icon, sample_icons[i]);
 		iconstyle_apply(icon);
+	}
+
+	settingsrow_heading(container, "Icon set");
+	lv_obj_t *pack_pills;
+	settingsrow_pills(container, "Icon art", &pack_pills);
+	for (int i = 0; i < iconstyle_pack_count() && i < 8; i++) {
+		pack_pill[i] = settingsrow_pill(pack_pills, iconstyle_pack_name(i), i, pack_cb);
 	}
 
 	settingsrow_heading(container, "Colour");

@@ -14,6 +14,7 @@
 #include "src/gui/shell/confirm.h"
 #include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/celestial_icons.h"
+#include "src/gui/shell/iconstyle.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/popover.h"
 #include "src/gui/shell/settingsrow.h"
@@ -926,7 +927,7 @@ static void books_relayout(void) {
 		row_apply_view(&rows[i]);
 		rows[i].index = -2;
 	}
-	lv_image_set_src(view_icon, grid_view ? &icon_cel_view_list : &icon_cel_view_grid);
+	iconstyle_set_art(view_icon, grid_view ? ICON_SLOT_VIEW_LIST : ICON_SLOT_VIEW_GRID);
 	lv_obj_set_height(book_body, body_height());
 	lv_obj_scroll_to_y(book_list, 0, LV_ANIM_OFF);
 	window_update();
@@ -980,6 +981,7 @@ static void build_books_page(gui_config_t *cfg) {
 	grid_view = config_get_int("audiobook", "view_grid", 1) != 0;
 	lv_obj_t *view_btn = corner_button(books_screen, cfg, 1, grid_view ? &icon_cel_view_list : &icon_cel_view_grid, books_view_cb);
 	view_icon = lv_obj_get_child(view_btn, 0);
+	iconstyle_set_art(view_icon, grid_view ? ICON_SLOT_VIEW_LIST : ICON_SLOT_VIEW_GRID);
 
 	row_width = cfg->screen_width - 2 * cfg->padding;
 	cell_w = (row_width - (GRID_COLUMNS - 1) * GRID_GAP) / GRID_COLUMNS;
