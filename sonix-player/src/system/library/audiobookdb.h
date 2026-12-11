@@ -239,6 +239,11 @@ int audiobookdb_bookmarked_books_for_each(audiobook_bookmarked_book_cb cb, void 
 // books (2.5, the novella between two) neither fill nor make a gap.
 int audiobookdb_series_gaps(const char *series, int *missing, int max);
 
+// The narrator of `book`: the track artist when the book also has an album
+// artist (the author) that is someone else. False, and empty, when unknown.
+// Filled in by a scan from this version on.
+bool audiobookdb_book_narrator(const char *book, char *out, size_t size);
+
 // ---------------------------------------------------------------------------
 // Lengths and time left
 // ---------------------------------------------------------------------------

@@ -34,7 +34,8 @@
 // books of any format and summaries. Anything lower was written by an older
 // scan.
 // 5: the genre column and the measured lengths of the parts.
-#define SCHEMA_VERSION 5
+// 6: the narrator column.
+#define SCHEMA_VERSION 6
 
 // Bookmarks kept per book at most; a mark this close to another one in the
 // same file replaces it rather than standing beside it.
@@ -236,7 +237,7 @@ bool audiobookdb_open(const char *db_path) {
 		 "path TEXT PRIMARY KEY, name TEXT COLLATE NOCASE, size INT, mtime INT,"
 		 "last_played INT DEFAULT 0, resume_file TEXT, resume_pos REAL,"
 		 "author TEXT DEFAULT '', series TEXT DEFAULT '', series_part REAL, added INT DEFAULT 0,"
-		 "folder INT DEFAULT 0, summary TEXT, genre TEXT DEFAULT '', seconds REAL)");
+		 "folder INT DEFAULT 0, summary TEXT, genre TEXT DEFAULT '', seconds REAL, narrator TEXT DEFAULT '')");
 
 	// The columns a database written by an older scan does not have. They fail
 	// harmlessly once they are there, and must run after the CREATE, or on a
@@ -248,6 +249,7 @@ bool audiobookdb_open(const char *db_path) {
 	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN series_part REAL");
 	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN added INT DEFAULT 0");
 	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN genre TEXT DEFAULT ''");
+	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN narrator TEXT DEFAULT ''");
 	// The book's length in seconds, measured the first time it is opened (a
 	// folder book's is the sum of its parts). NULL until then.
 	exec_quiet("ALTER TABLE AUDIOBOOK_TABLE ADD COLUMN seconds REAL");
@@ -1091,6 +1093,28 @@ bool audiobookdb_book_info(const char *book, char *title_out, size_t title_size,
 	return found;
 }
 
+bool audiobookdb_book_narrator(const char *book, char *out, size_t size) {
+	if (!out || !size) {
+		return false;
+	}
+	out[0] = '\0';
+	if (!book || !book[0]) {
+		return false;
+	}
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "SELECT narrator FROM AUDIOBOOK_TABLE WHERE path=?", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, book, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *n = (const char *)sqlite3_column_text(stmt, 0);
+			snprintf(out, size, "%s", n ? n : "");
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+	return out[0] != '\0';
+}
+
 // ---------------------------------------------------------------------------
 // Bookmarks
 // ---------------------------------------------------------------------------
@@ -1545,6 +1569,7 @@ typedef struct {
 	char author[256];
 	char series[256];
 	char genre[128];
+	char narrator[256];
 	double series_part; // -1: none
 	long long added;
 	long long size;
@@ -1590,6 +1615,12 @@ static void book_from_tags(book_t *b, const song_metadata_t *tags) {
 	snprintf(b->author, sizeof(b->author), "%s", tags->album_artist[0] ? tags->album_artist : tags->artist);
 	snprintf(b->series, sizeof(b->series), "%s", tags->series);
 	snprintf(b->genre, sizeof(b->genre), "%s", tags->genre);
+	// Audiobooks are tagged with the author as the album artist and the reader as
+	// the artist. With only one of them there is no telling, so none is shown.
+	b->narrator[0] = '\0';
+	if (tags->album_artist[0] && tags->artist[0] && strcasecmp(tags->album_artist, tags->artist) != 0) {
+		snprintf(b->narrator, sizeof(b->narrator), "%s", tags->artist);
+	}
 	b->series_part = series_number(tags->series_part, false, NULL);
 }
 
@@ -1600,9 +1631,9 @@ static void insert_book(const char *path, const book_t *b) {
 	// table before wiping, and each insert copies its own back.
 	if (sqlite3_prepare_v2(db,
 						   "INSERT OR REPLACE INTO AUDIOBOOK_TABLE"
-						   "(path,name,size,mtime,author,series,series_part,added,folder,summary,genre,"
+						   "(path,name,size,mtime,author,series,series_part,added,folder,summary,genre,narrator,"
 						   "last_played,resume_file,resume_pos)"
-						   " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,"
+						   " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,"
 						   "COALESCE((SELECT last_played FROM old_state WHERE path=?1),0),"
 						   "(SELECT resume_file FROM old_state WHERE path=?1),"
 						   "(SELECT resume_pos FROM old_state WHERE path=?1))",
@@ -1628,6 +1659,7 @@ static void insert_book(const char *path, const book_t *b) {
 		sqlite3_bind_null(stmt, 10);
 	}
 	sqlite3_bind_text(stmt, 11, b->genre, -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 12, b->narrator, -1, SQLITE_TRANSIENT);
 	sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
 

@@ -30,6 +30,8 @@ static lv_obj_t *marks_title;
 static lv_obj_t *marks_empty;
 static lv_obj_t *summary_book;
 static lv_obj_t *summary_author;
+static lv_obj_t *summary_meta; // narrator and length
+static lv_timer_t *summary_timer;
 static lv_obj_t *summary_text;
 
 // The book the marks page and the summary page are about.
@@ -356,6 +358,43 @@ void audiobookextras_open_bookmarks(void) { switch_screen(books_screen); }
 // the summary
 // ---------------------------------------------------------------------------
 
+// "Narrated by ..." and "Length: ...". The length is measured in the
+// background the first time it is asked for, so until it is known the page
+// says so and looks again every second.
+static bool summary_meta_fill(void) {
+	char narrator[256];
+	char text[512] = "";
+	int used = 0;
+	if (audiobookdb_book_narrator(open_book, narrator, sizeof(narrator))) {
+		used = snprintf(text, sizeof(text), "%s %s", tr("audiobook_narrated_by"), narrator);
+	}
+	double total = 0, heard = 0;
+	bool known = audiobookdb_book_progress_saved(open_book, &total, &heard) && total > 0;
+	char length[48];
+	if (known) {
+		int minutes = (int)(total / 60.0 + 0.5);
+		if (minutes >= 60) {
+			snprintf(length, sizeof(length), "%dh %02dm", minutes / 60, minutes % 60);
+		} else {
+			snprintf(length, sizeof(length), "%dm", minutes);
+		}
+	} else {
+		snprintf(length, sizeof(length), "%s", tr("audiobook_length_measuring"));
+	}
+	if (used < (int)sizeof(text)) {
+		snprintf(text + used, sizeof(text) - used, "%s%s: %s", used ? "\n" : "", tr("audiobook_length"), length);
+	}
+	lv_label_set_text(summary_meta, text);
+	return known;
+}
+
+static void summary_timer_cb(lv_timer_t *t) {
+	if (summary_meta_fill()) {
+		lv_timer_delete(t);
+		summary_timer = NULL;
+	}
+}
+
 static void summary_fill(void) {
 	char author[256] = "";
 	char *summary = NULL;
@@ -368,6 +407,13 @@ static void summary_fill(void) {
 		lv_obj_set_hidden(summary_author, false);
 	} else {
 		lv_obj_set_hidden(summary_author, true);
+	}
+	if (summary_timer) {
+		lv_timer_delete(summary_timer);
+		summary_timer = NULL;
+	}
+	if (!summary_meta_fill()) {
+		summary_timer = lv_timer_create(summary_timer_cb, 1000, NULL);
 	}
 	if (summary) {
 		lv_label_set_text(summary_text, summary);
@@ -393,6 +439,10 @@ static void summary_loaded_cb(lv_event_t *e) {
 // is left.
 static void summary_unloaded_cb(lv_event_t *e) {
 	(void)e;
+	if (summary_timer) {
+		lv_timer_delete(summary_timer);
+		summary_timer = NULL;
+	}
 	lv_label_set_text(summary_text, "");
 }
 
@@ -507,6 +557,13 @@ void audiobookextras_init(gui_config_t *cfg) {
 	lv_obj_set_width(summary_author, lv_pct(100));
 	lv_obj_add_style(summary_author, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(summary_author, &font_ui_20, 0);
+
+	summary_meta = lv_label_create(container);
+	lv_label_set_long_mode(summary_meta, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(summary_meta, lv_pct(100));
+	lv_obj_add_style(summary_meta, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(summary_meta, &font_ui_20, 0);
+	lv_obj_set_style_text_line_space(summary_meta, 4, 0);
 
 	summary_text = lv_label_create(container);
 	lv_label_set_long_mode(summary_text, LV_LABEL_LONG_WRAP);

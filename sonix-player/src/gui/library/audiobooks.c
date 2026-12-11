@@ -272,7 +272,8 @@ static lv_obj_t *make_viewport(lv_obj_t *screen, gui_config_t *cfg, lv_obj_t **b
 #define ROW_POOL COVERLOADER_BOOKSHELF_COUNT
 
 // The cover grid: three books to a line, each a square cover over its title.
-#define GRID_COLUMNS 3
+// 3 columns, or 2 for the large grid; see view_mode.
+#define GRID_COLUMNS_MAX 3
 #define GRID_GAP 10
 #define GRID_PAD 6
 
@@ -329,6 +330,7 @@ static int row_width;
 // List or grid, kept as [audiobook] view_grid. The grid is the default: with
 // hundreds of books, covers are found faster than titles.
 static bool grid_view = true;
+static int grid_cols = 3;
 static int cell_w;
 static int cell_h;
 static int grid_pitch;
@@ -341,8 +343,9 @@ static int list_top;
 static lv_obj_t *gap_banner;
 static lv_obj_t *gap_label;
 
+static const lv_font_t *grid_font(void) { return grid_cols == 2 ? &font_ui_24 : &font_ui_20; }
 static int line_pitch(void) { return grid_view ? grid_pitch : ROW_PITCH; }
-static int per_line(void) { return grid_view ? GRID_COLUMNS : 1; }
+static int per_line(void) { return grid_view ? grid_cols : 1; }
 static int thumb_size(void) { return grid_view ? cover_size : THUMB_SIZE; }
 
 static int body_height(void) {
@@ -361,7 +364,7 @@ static int row_slot(const row_t *row) { return COVERLOADER_BOOKSHELF_BASE + (int
 
 static void row_place(row_t *row, int index) {
 	if (grid_view) {
-		lv_obj_set_pos(row->button, (index % GRID_COLUMNS) * (cell_w + GRID_GAP), list_top + (index / GRID_COLUMNS) * grid_pitch);
+		lv_obj_set_pos(row->button, (index % grid_cols) * (cell_w + GRID_GAP), list_top + (index / grid_cols) * grid_pitch);
 	} else {
 		lv_obj_set_pos(row->button, 0, list_top + index * ROW_PITCH);
 	}
@@ -896,9 +899,10 @@ static void row_apply_view(row_t *row) {
 		lv_obj_set_size(row->icon, cover_size, cover_size);
 		lv_obj_set_flex_grow(row->label, 0);
 		lv_obj_set_width(row->label, cell_w - 2 * GRID_PAD);
-		lv_obj_set_style_text_font(row->label, &font_ui_20, 0);
+		const lv_font_t *gf = grid_font();
+		lv_obj_set_style_text_font(row->label, gf, 0);
 		lv_obj_set_style_text_align(row->label, LV_TEXT_ALIGN_CENTER, 0);
-		lv_obj_set_style_max_height(row->label, 2 * lv_font_get_line_height(&font_ui_20) + lv_obj_get_style_text_line_space(row->label, LV_PART_MAIN), 0);
+		lv_obj_set_style_max_height(row->label, 2 * lv_font_get_line_height(gf) + lv_obj_get_style_text_line_space(row->label, LV_PART_MAIN), 0);
 		// The mark lies along the top edge of the cell, over the cover.
 		lv_obj_set_size(row->playmark, 48, PLAYMARK_WIDTH);
 		lv_obj_align(row->playmark, LV_ALIGN_TOP_MID, 0, -GRID_PAD + 1);
@@ -927,18 +931,41 @@ static void books_relayout(void) {
 		row_apply_view(&rows[i]);
 		rows[i].index = -2;
 	}
-	iconstyle_set_art(view_icon, grid_view ? ICON_SLOT_VIEW_LIST : ICON_SLOT_VIEW_GRID);
+	iconstyle_set_art(view_icon, grid_view ? ICON_SLOT_VIEW_GRID : ICON_SLOT_VIEW_LIST);
 	lv_obj_set_height(book_body, body_height());
 	lv_obj_scroll_to_y(book_list, 0, LV_ANIM_OFF);
 	window_update();
 }
 
-static void books_view_cb(lv_event_t *e) {
-	(void)e;
-	grid_view = !grid_view;
-	config_set_int("audiobook", "view_grid", grid_view ? 1 : 0);
+// The three views: 0 list, 1 grid of three, 2 large grid of two.
+static int view_mode_get(void) { return !grid_view ? 0 : grid_cols == 2 ? 2 : 1; }
+
+// Sizes the cells for the number of columns in use.
+static void grid_geometry(void) {
+	cell_w = (row_width - (grid_cols - 1) * GRID_GAP) / grid_cols;
+	cover_size = cell_w - 2 * GRID_PAD;
+	cell_h = GRID_PAD + cover_size + 6 + 2 * lv_font_get_line_height(grid_font()) + GRID_PAD + 4;
+	grid_pitch = cell_h + GRID_GAP;
+}
+
+static void view_picked(void *user) {
+	int mode = (int)(intptr_t)user;
+	grid_view = mode != 0;
+	grid_cols = mode == 2 ? 2 : 3;
+	config_set_int("audiobook", "view_mode", mode);
 	config_save();
+	grid_geometry();
 	books_relayout();
+}
+
+static void books_view_cb(lv_event_t *e) {
+	static const char *const LABELS[3] = {"audiobook_view_list", "audiobook_view_grid", "audiobook_view_large"};
+	int current = view_mode_get();
+	popover_item_t items[3];
+	for (int i = 0; i < 3; i++) {
+		items[i] = (popover_item_t){LABELS[i], view_picked, (void *)(intptr_t)i, i == current};
+	}
+	popover_show(lv_event_get_current_target(e), items, 3);
 }
 
 // On a series' page: which numbers of it are not on the card.
@@ -978,16 +1005,16 @@ static void build_books_page(gui_config_t *cfg) {
 	settingsrow_title_corner_slots(books_title, cfg, 2);
 	lv_obj_t *sort_btn = corner_button(books_screen, cfg, 0, &icon_sort_az, books_sort_cb);
 	books_sort_icon = lv_obj_get_child(sort_btn, 0);
-	grid_view = config_get_int("audiobook", "view_grid", 1) != 0;
-	lv_obj_t *view_btn = corner_button(books_screen, cfg, 1, grid_view ? &icon_cel_view_list : &icon_cel_view_grid, books_view_cb);
+	// view_mode replaces the older view_grid (0 list, else grid).
+	long mode = config_get_int("audiobook", "view_mode", config_get_int("audiobook", "view_grid", 1) != 0 ? 1 : 0);
+	grid_view = mode != 0;
+	grid_cols = mode == 2 ? 2 : 3;
+	lv_obj_t *view_btn = corner_button(books_screen, cfg, 1, grid_view ? &icon_cel_view_grid : &icon_cel_view_list, books_view_cb);
 	view_icon = lv_obj_get_child(view_btn, 0);
-	iconstyle_set_art(view_icon, grid_view ? ICON_SLOT_VIEW_LIST : ICON_SLOT_VIEW_GRID);
+	iconstyle_set_art(view_icon, grid_view ? ICON_SLOT_VIEW_GRID : ICON_SLOT_VIEW_LIST);
 
 	row_width = cfg->screen_width - 2 * cfg->padding;
-	cell_w = (row_width - (GRID_COLUMNS - 1) * GRID_GAP) / GRID_COLUMNS;
-	cover_size = cell_w - 2 * GRID_PAD;
-	cell_h = GRID_PAD + cover_size + 6 + 2 * lv_font_get_line_height(&font_ui_20) + GRID_PAD + 4;
-	grid_pitch = cell_h + GRID_GAP;
+	grid_geometry();
 	book_list = make_viewport(books_screen, cfg, &book_body, &empty_label, row_width, books_scroll_cb);
 
 	gap_banner = lv_obj_create(book_body);

@@ -8,8 +8,8 @@
 #include "src/system/core/lang.h"
 
 #define POPOVER_MAX_ITEMS 7
-#define POPOVER_WIDTH 284
-#define POPOVER_ROW_HEIGHT 62
+#define POPOVER_WIDTH 320
+#define POPOVER_ROW_HEIGHT 84
 #define POPOVER_RADIUS 16
 #define POPOVER_MARGIN 10 // gap between the anchor and the card, and to screen edges
 
@@ -115,7 +115,7 @@ void popover_show(lv_obj_t *anchor, const popover_item_t *items, int count) {
 		lv_obj_t *label = lv_label_create(row);
 		lv_label_set_text(label, tr(items[i].label));
 		lv_obj_add_style(label, &theme_style_text, 0);
-		lv_obj_set_style_text_font(label, &font_ui_24, 0);
+		lv_obj_set_style_text_font(label, &font_ui_26, 0);
 		// Given a width, a label wraps instead of running past its parent. Left
 		// aligned on both lines: a menu is read down its left edge, and centred
 		// second lines would make that edge ragged.
