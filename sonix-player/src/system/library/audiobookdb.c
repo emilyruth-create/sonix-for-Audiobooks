@@ -56,6 +56,8 @@ static file_identity_t db_identity;
 static unsigned generation = 1;
 
 static bool outdated;
+static bool scan_quick; // the running scan only adds what is new
+static bool book_known(const char *key);
 
 // Bumped each time a database is opened or closed: which card the handle is on.
 // Unlike `generation`, nothing else moves it, so a write queued against one
@@ -1724,6 +1726,10 @@ static void index_single(const char *path, const char *name, const char *rel, bo
 	if (stat(path, &st) != 0) {
 		return;
 	}
+	if (scan_quick && book_known(path)) {
+		scan_found++;
+		return;
+	}
 	song_metadata_t *tags = calloc(1, sizeof(*tags));
 	book_t *b = calloc(1, sizeof(*b));
 	if (!tags || !b) {
@@ -1887,6 +1893,67 @@ static int collect(const char *dir, const namelist_t *files, namelist_t *parts, 
 	return books;
 }
 
+// Under no lock: whether the index already has a book under `key`.
+static bool book_known(const char *key) {
+	bool known = false;
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "SELECT 1 FROM AUDIOBOOK_TABLE WHERE path=?", -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT);
+		known = sqlite3_step(stmt) == SQLITE_ROW;
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+	return known;
+}
+
+// After a quick scan: drops the books whose files or folders are gone. A key is
+// the path of the book, with "\x1f" and an album after it for one of several
+// books in a folder.
+static void prune_missing(void) {
+	namelist_t gone = {0};
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(db, "SELECT path FROM AUDIOBOOK_TABLE", -1, &stmt, NULL) == SQLITE_OK) {
+		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *key = (const char *)sqlite3_column_text(stmt, 0);
+			if (!key) {
+				continue;
+			}
+			char real[768];
+			snprintf(real, sizeof(real), "%s", key);
+			char *mark = strchr(real, '\x1f');
+			if (mark) {
+				*mark = '\0';
+				// the slash that joined the album on
+				size_t n = strlen(real);
+				if (n && real[n - 1] == '/') {
+					real[n - 1] = '\0';
+				}
+			}
+			if (access(real, F_OK) != 0) {
+				namelist_add(&gone, key);
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	for (int i = 0; i < gone.count; i++) {
+		sqlite3_stmt *del = NULL;
+		if (sqlite3_prepare_v2(db, "DELETE FROM AUDIOBOOK_TABLE WHERE path=?", -1, &del, NULL) == SQLITE_OK) {
+			sqlite3_bind_text(del, 1, gone.items[i], -1, SQLITE_TRANSIENT);
+			sqlite3_step(del);
+			sqlite3_finalize(del);
+		}
+		if (sqlite3_prepare_v2(db, "DELETE FROM AUDIOBOOK_PARTS WHERE book=?", -1, &del, NULL) == SQLITE_OK) {
+			sqlite3_bind_text(del, 1, gone.items[i], -1, SQLITE_TRANSIENT);
+			sqlite3_step(del);
+			sqlite3_finalize(del);
+		}
+	}
+	pthread_mutex_unlock(&db_lock);
+	namelist_free(&gone);
+}
+
 static void scan_directory(const char *path, int depth) {
 	if (scan_cancel || depth > SCAN_MAX_DEPTH) {
 		return;
@@ -1926,6 +1993,13 @@ static void scan_directory(const char *path, int depth) {
 	namelist_free(&dirs);
 
 	bool root = depth == 0;
+
+	// A quick scan does not read the files of a folder that is already a book.
+	if (scan_quick && !root && parts.count >= 2 && book_known(path)) {
+		scan_found++;
+		namelist_free(&parts);
+		parts = (namelist_t){0};
+	}
 
 	// The loose files, by book. In the Audiobooks folder itself each is a book
 	// of its own; anywhere else they are grouped by their album tag, the
@@ -1995,7 +2069,11 @@ static void scan_directory(const char *path, int depth) {
 			} else {
 				snprintf(key, sizeof(key), "%s/\x1f%s", path, albums.items[g]);
 			}
-			index_folder(path, key, &members, books == 1);
+			if (scan_quick && book_known(key)) {
+				scan_found++;
+			} else {
+				index_folder(path, key, &members, books == 1);
+			}
 		} else {
 			for (int i = 0; i < members.count; i++) {
 				const char *base = strrchr(members.items[i], '/');
@@ -2031,8 +2109,10 @@ static void *scan_thread_func(void *arg) {
 	exec("DELETE FROM old_state");
 	exec("INSERT INTO old_state SELECT path, last_played, resume_file, resume_pos FROM AUDIOBOOK_TABLE"
 		 " WHERE last_played > 0 OR resume_file IS NOT NULL");
-	exec("DELETE FROM AUDIOBOOK_TABLE");
-	exec("DELETE FROM AUDIOBOOK_PARTS");
+	if (!scan_quick) {
+		exec("DELETE FROM AUDIOBOOK_TABLE");
+		exec("DELETE FROM AUDIOBOOK_PARTS");
+	}
 	// The row ids restart at one, so anything holding them is pointing at
 	// other people's books.
 	bump_generation();
@@ -2043,8 +2123,13 @@ static void *scan_thread_func(void *arg) {
 
 	pthread_mutex_lock(&db_lock);
 	exec("COMMIT");
+	pthread_mutex_unlock(&db_lock);
+	if (scan_quick && !scan_cancel) {
+		prune_missing();
+	}
+	pthread_mutex_lock(&db_lock);
 	if (db) {
-		if (!scan_cancel) {
+		if (!scan_cancel && !scan_quick) {
 			char sql[48];
 			snprintf(sql, sizeof(sql), "PRAGMA user_version=%d", SCHEMA_VERSION);
 			exec(sql);
@@ -2060,10 +2145,13 @@ static void *scan_thread_func(void *arg) {
 	return NULL;
 }
 
-bool audiobookdb_scan_start(const char *root) {
+bool audiobookdb_scan_start(const char *root) { return audiobookdb_scan_start_mode(root, false); }
+
+bool audiobookdb_scan_start_mode(const char *root, bool quick) {
 	if (!db || scan_running || !root || !root[0]) {
 		return false;
 	}
+	scan_quick = quick;
 
 	snprintf(scan_root, sizeof(scan_root), "%s", root);
 	scan_found = 0;

@@ -50,6 +50,12 @@ bool audiobookdb_needs_rescan(void);
 #define AUDIOBOOKDB_FOLDER "Audiobooks"
 
 bool audiobookdb_scan_start(const char *root);
+
+// With `quick`, books already in the index are left as they are (their files are
+// not read again), books on the card that are not in it are added, and books
+// whose files are gone are dropped. Where each book was left is kept either
+// way. A quick scan does not count as the rescan an update asks for.
+bool audiobookdb_scan_start_mode(const char *root, bool quick);
 bool audiobookdb_scan_running(void);
 int audiobookdb_scan_found(void);
 void audiobookdb_scan_stop(void);

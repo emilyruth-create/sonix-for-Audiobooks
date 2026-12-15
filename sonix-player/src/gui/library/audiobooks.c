@@ -1410,6 +1410,7 @@ static void build_section_page(gui_config_t *cfg) {
 // ---------------------------------------------------------------------------
 
 static void scan_row_cb(lv_event_t *e);
+static void quick_row_cb(lv_event_t *e);
 // A dim line under a row, explaining what the row does not say by itself.
 static void option_note(lv_obj_t *parent, const char *text) {
 	lv_obj_t *note = lv_label_create(parent);
@@ -1635,6 +1636,7 @@ static void build_settings_page(gui_config_t *cfg) {
 	}
 
 	// An action, not a page: it asks before it starts, so no chevron.
+	settingsrow_action(container, "audiobook_scan_new", quick_row_cb, NULL);
 	settingsrow_action(container, "audiobook_scan_audiobooks_2", scan_row_cb, NULL);
 	// Said on the row itself: a scan that finds nothing because the books are
 	// somewhere else looks like a scan that is broken.
@@ -1649,6 +1651,7 @@ static void build_settings_page(gui_config_t *cfg) {
 		{"audiobook_help_series_title", "audiobook_help_series"},
 		{"audiobook_help_left_title", "audiobook_help_left"},
 		{"audiobook_help_remove_title", "audiobook_help_remove"},
+		{"audiobook_help_scan_title", "audiobook_help_scan"},
 		{"audiobook_help_tags_title", "audiobook_help_tags"},
 		{"audiobook_help_icons_title", "audiobook_help_icons"},
 	};
@@ -1807,6 +1810,7 @@ static lv_obj_t *scan_cancel_button;
 static lv_timer_t *scan_poll_timer;
 
 static char scan_root[512];
+static bool scan_use_quick;
 
 static void scan_show_finished(int found) {
 	lv_label_set_text_fmt(scan_count_label, "%d", found);
@@ -1853,7 +1857,7 @@ static void scan_begin(void) {
 	lv_obj_set_hidden(scan_ok_button, true);
 	lv_obj_set_hidden(scan_cancel_button, false);
 
-	if (!audiobookdb_scan_start(scan_root)) {
+	if (!audiobookdb_scan_start_mode(scan_root, scan_use_quick)) {
 		lv_label_set_text(scan_status_label, tr("no_card_to_scan"));
 		lv_obj_set_hidden(scan_cancel_button, true);
 		lv_obj_set_hidden(scan_ok_button, false);
@@ -1866,8 +1870,21 @@ static void scan_begin(void) {
 }
 
 // Same contract as the music scan: minutes of work, so it asks first.
+static void start_quick_scan(void *user) {
+	(void)user;
+	scan_use_quick = true;
+	switch_screen(audiobookscan_screen);
+	scan_begin();
+}
+
+static void quick_row_cb(lv_event_t *e) {
+	(void)e;
+	start_quick_scan(NULL);
+}
+
 static void start_scan(void *user) {
 	(void)user;
+	scan_use_quick = false;
 	switch_screen(audiobookscan_screen);
 	scan_begin();
 }
