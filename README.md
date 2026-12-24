@@ -1,5 +1,9 @@
 # SonixOS HUE: Audiobook Edition
 
+<img width="1545" height="1999" alt="1" src="https://github.com/user-attachments/assets/7bb07b8b-0277-4284-acf8-9d5e13d46f35" />
+
+<img width="1545" height="1999" alt="2" src="https://github.com/user-attachments/assets/bc3a42bb-19a2-4101-9e6b-522d9678e16b" />
+
 An audiobook-first build of [SonixOS HUE](https://github.com/Xkalin1990/SonixOS-HUE) for the **HiBy R1**: a Continue card on the home screen, cover grid and list browsing, authors and genres split into single names, series gaps, whole-book time left, narrator and length, quick scanning of new books, and switchable icon sets. Everything in HUE (themes, wallpapers, fonts) is still there.
 
 **What it adds, how to build it and how to flash it: [AUDIOBOOKS.md](AUDIOBOOKS.md).**
