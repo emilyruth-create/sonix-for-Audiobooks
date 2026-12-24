@@ -1,5 +1,6 @@
 # SonixOS HUE: Audiobook Edition
 This branch of SonixOS Hue was made entirely with Claude for the purpose of having an Audiobook focus for the HiBy R1. The pictures below are some screenshots I took from my player as an example of the features added to the operating system, everything after this is from either Claude or the wonderful people that created Sonix and SonixOS Hue. I had to use Claude for the first time to accomplish my dream of an audiobook player, my goal is to offset the usage of AI by sharing this project with others. I will only continue usage of claude to attempt to fix any bugs that may pop up or add features people may need so that they would not have to use claude like I have. Please enjoy!
+
 <img width="1545" height="1999" alt="1" src="https://github.com/user-attachments/assets/7bb07b8b-0277-4284-acf8-9d5e13d46f35" />
 
 <img width="1545" height="1999" alt="2" src="https://github.com/user-attachments/assets/bc3a42bb-19a2-4101-9e6b-522d9678e16b" />
