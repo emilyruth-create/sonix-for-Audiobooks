@@ -88,13 +88,12 @@ jobs:
           TAG="${{ inputs.tag }}"
           TITLE="${{ inputs.title }}"
           NOTES=$(cat <<'EOF'
-          ## SonixOS HUE for HiBy R1
+          ## SonixOS HUE Audiobook Edition for HiBy R1
 
-          - **Live Hue & Saturation theming:** Fine-tune accent colour hue and saturation live in **Settings → Appearance**.
-          - **SD-card-only UI font picker:** Browse and select any `.ttf`/`.otf` font directly from your microSD card in **Settings → Appearance → UI font** (placeholder font names removed).
-          - **Enlarged slider touch targets:** Bigger tracks, knobs, and hit areas across all menus, Appearance sliders, MSEB, Metronome, Now Playing seek bar, and the Quick Panel pull-down brightness bar.
-          - **SonixOS HUE default boot splash:** 480×800 SonixOS HUE boot screen installed by default.
-          - **Install:** Copy `r1.upt` to the root of your microSD card, then go to **Settings → System → Update firmware → From SD card**.
+          SonixOS HUE with an audiobook-first layer: Continue card, grid/list browsing, split authors and genres, series gaps, whole-book time left, narrator and length, quick scan for new books and switchable icon sets. See AUDIOBOOKS.md for details.
+
+          - **Install:** Copy `r1.upt` to the root of your microSD card, then go to **Settings → System → Update firmware → From SD card**. Charge above 30% first.
+          - **After updating:** open **My books** and accept the rescan prompt if it appears.
           EOF
           )
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then

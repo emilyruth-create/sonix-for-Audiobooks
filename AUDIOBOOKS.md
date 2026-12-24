@@ -20,3 +20,6 @@ Copy `r1.upt` to the top level of the SD card, charge above 30%, then Settings >
 
 ## Adding an icon set
 Edit `sonix-player/tools/make_icon_sets.py`, run it, and add one line to the table in `sonix-player/src/gui/shell/iconstyle.c`.
+
+## Releases and in-player updates
+The player's **Update firmware > Via internet** checks this repository's releases. It only offers a release whose tag number is higher than the installed `OS_version` (in `sonix-packer/assets/R1/usr/resource/sonix/components/system-info.json`), so raise that number to match the tag before building a new release (tag `v1.5-audiobook` goes with `"OS_version": "1.5.0"`).

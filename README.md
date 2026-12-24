@@ -1,4 +1,15 @@
-﻿# SonixOS HUE
+# SonixOS HUE: Audiobook Edition
+
+An audiobook-first build of [SonixOS HUE](https://github.com/Xkalin1990/SonixOS-HUE) for the **HiBy R1**: a Continue card on the home screen, cover grid and list browsing, authors and genres split into single names, series gaps, whole-book time left, narrator and length, quick scanning of new books, and switchable icon sets. Everything in HUE (themes, wallpapers, fonts) is still there.
+
+**What it adds, how to build it and how to flash it: [AUDIOBOOKS.md](AUDIOBOOKS.md).**
+**Download:** the [latest release](https://github.com/emilyruth-create/sonix-for-audiobooks/releases/latest) of this repository. Do not flash the original HUE `r1.upt` if you want this edition.
+
+Built on SonixOS HUE by Xkalin1990, which is built on Sonix Player by Jepl4r/M4ttia and Tartarus6. Licensed GPL-3.0, like them. HiBy R1 only; the R3 Pro II is not built or tested here.
+
+---
+
+# SonixOS HUE
 
 > [!Note]
 > Based on Sonix Player (the successor to M4ttia's SONIX repo). Huge thanks to Jepl4r/M4ttia and Tartarus6 for building the foundation!
@@ -18,7 +29,7 @@ Everything the base player can do is in **[FEATURES.md](FEATURES.md)**.
 
 ## SonixOS HUE Changes (HiBy R1)
 
-- **Download latest R1 firmware:** **[`r1.upt` (Latest Release)](https://github.com/Xkalin1990/SonixOS-HUE/releases/latest/download/r1.upt)** — see all releases on the **[Releases page](https://github.com/Xkalin1990/SonixOS-HUE/releases/latest)**.
+- **Download latest R1 firmware:** **[`r1.upt` (Latest Release)](https://github.com/emilyruth-create/sonix-for-audiobooks/releases/latest/download/r1.upt)** — see all releases on the **[Releases page](https://github.com/emilyruth-create/sonix-for-audiobooks/releases/latest)**.
 - **Open-source themes, live Hue & Saturation sliders & UI customization:** Included theme presets (`CpUnk`, `Miasma`, `Ash`, `Matte Black`, `Tokyo Night`, `Gruvbox`, `Light`), live **Custom hue** and **Custom saturation** accent sliders, **Menu & bar style** (card surface, corners, borders, clock position), and **Player style** (`Standard`, `Square`, and `Carousel` Now Playing layouts, backdrop/border options, and album art fade transitions).
 - **SD-card-only UI font picker & wallpaper browser:** Browse and select any `.ttf`/`.otf` font directly from your microSD card in **Appearance → UI font** (or reset to **Default**), and load wallpapers from anywhere on the microSD card or theme-matched files in `<SD>/.local/wallpapers/` at zero flash cost.
 - **Proper touchscreen slider targets:** Enlarged tracks, knobs, parent touch wrappers, and hit areas across all settings menus, Appearance sliders, Now Playing progress bar, MSEB knobs, Quick Panel pull-down brightness bar, volume overlay, and Metronome.
@@ -29,8 +40,8 @@ Everything the base player can do is in **[FEATURES.md](FEATURES.md)**.
 ## Install
 
 1. Download **`r1.upt`** for the HiBy R1 from the
-   **[latest release](https://github.com/Xkalin1990/SonixOS-HUE/releases/latest)**
-   (direct download: **[r1.upt](https://github.com/Xkalin1990/SonixOS-HUE/releases/latest/download/r1.upt)**). **Never flash a firmware for another player**: the update does not check which player it is given.
+   **[latest release](https://github.com/emilyruth-create/sonix-for-audiobooks/releases/latest)**
+   (direct download: **[r1.upt](https://github.com/emilyruth-create/sonix-for-audiobooks/releases/latest/download/r1.upt)**). **Never flash a firmware for another player**: the update does not check which player it is given.
 2. Charge the player **above 30%**.
 3. Copy the `.upt` file to the **root of the microSD card** and put the card
    in the player.
